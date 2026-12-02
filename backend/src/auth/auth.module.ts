@@ -13,12 +13,44 @@ import { EmailModule } from "../email/email.module";
     PassportModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],
-      useFactory: async (configService: ConfigService) => ({
-        secret: configService.get<string>("JWT_SECRET"),
-        signOptions: {
-          expiresIn: configService.get<string>("JWT_EXPIRATION", "7d"),
-        },
-      }),
+      useFactory: async (configService: ConfigService) => {
+        // Validate required secrets
+        const jwtSecret = configService.get<string>("JWT_SECRET");
+        const jwtRefreshSecret = configService.get<string>("JWT_REFRESH_SECRET");
+        
+        if (!jwtSecret || !jwtRefreshSecret) {
+          throw new Error(
+            "JWT secrets not configured! Please set JWT_SECRET and JWT_REFRESH_SECRET environment variables."
+          );
+        }
+
+        // Warn if using weak/default secrets
+        const weakSecrets = [
+          "secret",
+          "password",
+          "meetora-secret-key-change-this-in-production",
+          "change-this",
+        ];
+
+        if (weakSecrets.some(weak => jwtSecret.toLowerCase().includes(weak))) {
+          console.warn(
+            "⚠️  WARNING: Using weak or default JWT_SECRET! Generate a secure secret with: openssl rand -base64 64"
+          );
+        }
+
+        if (jwtSecret === jwtRefreshSecret) {
+          console.warn(
+            "⚠️  WARNING: JWT_SECRET and JWT_REFRESH_SECRET should be different!"
+          );
+        }
+
+        return {
+          secret: jwtSecret,
+          signOptions: {
+            expiresIn: configService.get<string>("JWT_EXPIRATION", "15m"),
+          },
+        };
+      },
       inject: [ConfigService],
     }),
     EmailModule,
