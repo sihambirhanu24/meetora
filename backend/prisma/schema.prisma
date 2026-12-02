@@ -7,7 +7,6 @@ generator client {
 datasource db {
   provider          = "postgresql"
   url               = env("DATABASE_URL")
-  directUrl         = env("DIRECT_URL")
   shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
 }
 
@@ -55,7 +54,77 @@ model User {
   // Notifications
   notifications Notification[] @relation("UserNotifications")
 
+  // Refresh tokens for session management
+  refreshTokens RefreshToken[]
+
+  // Login attempts for security tracking
+  loginAttempts LoginAttempt[]
+
   @@map("users")
+}
+
+// Refresh Token Model - for secure session management
+model RefreshToken {
+  id String @id @default(uuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Hashed token (never store plain tokens!)
+  tokenHash String @unique
+
+  // Token family for rotation tracking
+  family String // Used to detect token reuse
+
+  // Device and location information
+  deviceInfo String? // User agent string
+  ipAddress  String?
+
+  // Expiration
+  expiresAt DateTime
+
+  // Revocation
+  isRevoked   Boolean   @default(false)
+  revokedAt   DateTime?
+  revokedBy   String? // "user" | "admin" | "system"
+  revokeReason String? // "logout" | "password_change" | "suspicious_activity" | "token_reuse"
+
+  // Last activity
+  lastUsedAt DateTime @default(now())
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([tokenHash])
+  @@index([family])
+  @@index([expiresAt])
+  @@index([isRevoked])
+  @@map("refresh_tokens")
+}
+
+// Login Attempt Model - for account lockout protection
+model LoginAttempt {
+  id String @id @default(uuid())
+
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  email     String // Email attempted (even if user doesn't exist)
+  ipAddress String
+  userAgent String?
+
+  success   Boolean @default(false)
+  failureReason String? // "invalid_credentials" | "account_locked" | "account_suspended"
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([email])
+  @@index([ipAddress])
+  @@index([createdAt])
+  @@index([success])
+  @@map("login_attempts")
 }
 
 model Meeting {
