@@ -10,6 +10,14 @@ datasource db {
   shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
 }
 
+// Account Status Enum - type-safe account states
+enum AccountStatus {
+  ACTIVE      // Normal active account
+  UNVERIFIED  // Registered but email not verified
+  DISABLED    // Account disabled by user/admin
+  SUSPENDED   // Temporarily suspended for security/policy
+}
+
 model User {
   id           String @id @default(uuid())
 
@@ -29,7 +37,7 @@ model User {
   passwordResetToken     String?
   passwordResetExpiresAt DateTime?
 
-  accountStatus String @default("active") // active, suspended, deleted
+  accountStatus AccountStatus @default(ACTIVE)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

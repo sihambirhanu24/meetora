@@ -9,6 +9,7 @@ import { JwtService } from "@nestjs/jwt";
 import { AuthService } from "./auth.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { EmailService } from "../email/email.service";
+import { AccountStatus } from "@prisma/client";
 import * as bcrypt from "bcrypt";
 
 jest.mock("bcrypt");
@@ -76,7 +77,7 @@ describe("AuthService", () => {
         firstName: "John",
         lastName: "Doe",
         emailVerified: false,
-        accountStatus: "active",
+        accountStatus: AccountStatus.ACTIVE,
         createdAt: new Date(),
         updatedAt: new Date(),
       });
@@ -97,7 +98,7 @@ describe("AuthService", () => {
         firstName: "John",
         lastName: "Doe",
         emailVerified: false,
-        accountStatus: "active",
+        accountStatus: AccountStatus.ACTIVE,
         createdAt: new Date(),
         updatedAt: new Date(),
       });
@@ -130,7 +131,7 @@ describe("AuthService", () => {
         lastName: "Doe",
         passwordHash: "SECRET_HASH",
         emailVerified: false,
-        accountStatus: "active",
+        accountStatus: AccountStatus.ACTIVE,
         createdAt: new Date(),
         updatedAt: new Date(),
       });
@@ -157,7 +158,7 @@ describe("AuthService", () => {
       id: "1",
       email: "test@example.com",
       passwordHash: "hashedPassword",
-      accountStatus: "active",
+      accountStatus: AccountStatus.ACTIVE,
       firstName: "John",
       lastName: "Doe",
       emailVerified: true,
@@ -208,7 +209,7 @@ describe("AuthService", () => {
     it("should throw UnauthorizedException if account is suspended", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue({
         ...mockActiveUser,
-        accountStatus: "suspended",
+        accountStatus: AccountStatus.SUSPENDED,
       });
 
       await expect(service.login(loginDto)).rejects.toThrow(
@@ -219,7 +220,7 @@ describe("AuthService", () => {
     it("should throw UnauthorizedException if account is deleted", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue({
         ...mockActiveUser,
-        accountStatus: "deleted",
+        accountStatus: AccountStatus.DISABLED,
       });
 
       await expect(service.login(loginDto)).rejects.toThrow(
@@ -325,7 +326,7 @@ describe("AuthService", () => {
       const mockUser = {
         id: "1",
         email: "test@example.com",
-        accountStatus: "active",
+        accountStatus: AccountStatus.ACTIVE,
       };
       mockPrismaService.user.findUnique.mockResolvedValue(mockUser);
       mockPrismaService.user.update.mockResolvedValue({});
@@ -450,7 +451,7 @@ describe("AuthService", () => {
       id: userId,
       email: "test@example.com",
       passwordHash: "hashedOldPassword",
-      accountStatus: "active",
+      accountStatus: AccountStatus.ACTIVE,
     };
 
     it("should successfully change password with correct current password", async () => {
@@ -518,7 +519,7 @@ describe("AuthService", () => {
         passwordHash: "SECRET",
         emailVerificationToken: "SECRET",
         passwordResetToken: "SECRET",
-        accountStatus: "active",
+        accountStatus: AccountStatus.ACTIVE,
         firstName: "John",
         lastName: "Doe",
         emailVerified: true,
@@ -546,7 +547,7 @@ describe("AuthService", () => {
     it("should return null for suspended user (unauthenticated requests rejected)", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue({
         id: "1",
-        accountStatus: "suspended",
+        accountStatus: AccountStatus.SUSPENDED,
       });
 
       const result = await service.validateUser("1");

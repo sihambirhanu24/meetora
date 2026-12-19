@@ -9,6 +9,7 @@ import { JwtService } from "@nestjs/jwt";
 import { ConfigService } from "@nestjs/config";
 import { PrismaService } from "../prisma/prisma.service";
 import { EmailService } from "../email/email.service";
+import { AccountStatus } from "@prisma/client";
 import * as bcrypt from "bcrypt";
 import * as crypto from "crypto";
 import { RegisterDto } from "./dto/register.dto";
@@ -47,7 +48,7 @@ export class AuthService {
             crypto.randomBytes(32).toString("hex"),
           ),
           emailVerified: true, // Google accounts are already verified
-          accountStatus: "active",
+          accountStatus: AccountStatus.ACTIVE,
         },
       });
     } else if (!user.emailVerified) {
@@ -155,7 +156,7 @@ export class AuthService {
     }
 
     // Check account status
-    if (user.accountStatus !== "active") {
+    if (user.accountStatus !== AccountStatus.ACTIVE) {
       await this.recordLoginAttempt(
         normalizedEmail,
         user.id,
@@ -361,7 +362,7 @@ export class AuthService {
       where: { id: userId },
     });
 
-    if (!user || user.accountStatus !== "active") {
+    if (!user || user.accountStatus !== AccountStatus.ACTIVE) {
       return null;
     }
 

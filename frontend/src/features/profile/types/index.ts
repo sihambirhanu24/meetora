@@ -1,3 +1,5 @@
+import { AccountStatus } from '@/types/account-status';
+
 export interface User {
   id: string;
   email: string;
@@ -7,7 +9,7 @@ export interface User {
   jobTitle?: string;
   bio?: string;
   emailVerified: boolean;
-  accountStatus: string;
+  accountStatus: AccountStatus;
   createdAt: string;
   updatedAt: string;
 }
