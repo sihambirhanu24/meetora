@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useForm } from 'react-hook-form';
 import { useAuth } from '@/features/auth/hooks/use-auth';
+import { PASSWORD_VALIDATION_RULES } from '@/lib/validation/password';
 
 interface ResetPasswordForm {
   newPassword: string;
@@ -106,14 +107,7 @@ function ResetPasswordContent() {
                     New Password
                   </label>
                   <input
-                    {...register('newPassword', { 
-                      required: 'Password is required',
-                      minLength: { value: 8, message: 'Password must be at least 8 characters' },
-                      pattern: {
-                        value: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]/,
-                        message: 'Password must contain uppercase, lowercase, number, and special character'
-                      }
-                    })}
+                    {...register('newPassword', PASSWORD_VALIDATION_RULES)}
                     type="password"
                     id="newPassword"
                     className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"

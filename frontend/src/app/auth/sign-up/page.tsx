@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useForm } from 'react-hook-form';
 import { useAuth } from '@/features/auth/hooks/use-auth';
 import { RegisterRequest } from '@/features/auth/types';
+import { PASSWORD_VALIDATION_RULES } from '@/lib/validation/password';
 
 export default function SignUpPage() {
   const { registerMutation } = useAuth();
@@ -125,14 +126,7 @@ export default function SignUpPage() {
                 Password
               </label>
               <input
-                {...register('password', { 
-                  required: 'Password is required',
-                  minLength: { value: 8, message: 'Password must be at least 8 characters' },
-                  pattern: {
-                    value: /^(?=.*[A-Z])(?=.*[@$!%*?&])/,
-                    message: 'Password must contain at least one uppercase letter and one special character'
-                  }
-                })}
+                {...register('password', PASSWORD_VALIDATION_RULES)}
                 type="password"
                 id="password"
                 className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
