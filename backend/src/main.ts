@@ -23,7 +23,9 @@ async function bootstrap() {
         "FRONTEND_URL must be configured with https:// in production",
       );
     }
-    if (process.env.EMAIL_PROVIDER === "console") {
+    const emailProvider =
+      (process.env.EMAIL_PROVIDER || "console").trim().toLowerCase() || "console";
+    if (emailProvider === "console") {
       throw new Error(
         "EMAIL_PROVIDER=console is not allowed in production",
       );
