@@ -1,11 +1,19 @@
-import { IsString, IsOptional, IsDateString, IsEnum } from "class-validator";
+import {
+  IsString,
+  IsOptional,
+  IsDateString,
+  IsEnum,
+  MaxLength,
+} from "class-validator";
 
 export class UpdateMeetingDto {
   @IsString()
+  @MaxLength(120)
   @IsOptional()
   title?: string;
 
   @IsString()
+  @MaxLength(2000)
   @IsOptional()
   description?: string;
 
@@ -18,10 +26,12 @@ export class UpdateMeetingDto {
   endTime?: string;
 
   @IsString()
+  @MaxLength(64)
   @IsOptional()
   timezone?: string;
 
   @IsString()
+  @MaxLength(500)
   @IsOptional()
   meetingLink?: string;
 

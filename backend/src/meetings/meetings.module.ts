@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 import { JwtModule } from "@nestjs/jwt";
+import { ConfigModule, ConfigService } from "@nestjs/config";
 import { MeetingsService } from "./meetings.service";
 import { MeetingsController } from "./meetings.controller";
 import { MeetingsGateway } from "./meetings.gateway";
@@ -9,16 +10,22 @@ import { NotificationsModule } from "../notifications/notifications.module";
 
 @Module({
   imports: [
-    PrismaModule, 
-    EmailModule, 
+    PrismaModule,
+    EmailModule,
     NotificationsModule,
-    JwtModule.register({
-      secret: process.env.JWT_SECRET || 'meetora-secret-key',
-      signOptions: { expiresIn: process.env.JWT_EXPIRATION || '7d' },
+    JwtModule.registerAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => ({
+        secret: configService.getOrThrow<string>("JWT_SECRET"),
+        signOptions: {
+          expiresIn: configService.get<string>("JWT_EXPIRATION", "15m"),
+        },
+      }),
     }),
   ],
   controllers: [MeetingsController],
   providers: [MeetingsService, MeetingsGateway],
-  exports: [MeetingsService],
+  exports: [MeetingsService, MeetingsGateway],
 })
 export class MeetingsModule {}

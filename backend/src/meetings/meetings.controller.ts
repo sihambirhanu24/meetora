@@ -14,7 +14,9 @@ import { MeetingsService } from "./meetings.service";
 import { CreateMeetingDto } from "./dto/create-meeting.dto";
 import { UpdateMeetingDto } from "./dto/update-meeting.dto";
 import { UpdateParticipantStatusDto } from "./dto/update-participant-status.dto";
+import { UpdateMeetingPermissionsDto } from "./dto/update-meeting-permissions.dto";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { VerifiedEmailGuard } from "../auth/guards/verified-email.guard";
 
 @Controller("meetings")
 @UseGuards(JwtAuthGuard)
@@ -22,6 +24,7 @@ export class MeetingsController {
   constructor(private readonly meetingsService: MeetingsService) {}
 
   @Post()
+  @UseGuards(VerifiedEmailGuard)
   create(@Request() req, @Body() createMeetingDto: CreateMeetingDto) {
     return this.meetingsService.create(req.user.id, createMeetingDto);
   }
@@ -53,6 +56,7 @@ export class MeetingsController {
   }
 
   @Post("personal/:roomId/join")
+  @UseGuards(VerifiedEmailGuard)
   joinPersonalRoom(@Request() req, @Param("roomId") roomId: string) {
     return this.meetingsService.joinPersonalRoom(roomId, req.user.id);
   }
@@ -76,6 +80,29 @@ export class MeetingsController {
     return this.meetingsService.cancel(id, req.user.id);
   }
 
+  @Post(":id/end")
+  endMeeting(@Request() req, @Param("id") id: string) {
+    return this.meetingsService.endMeeting(id, req.user.id);
+  }
+
+  @Patch(":id/permissions")
+  updatePermissions(
+    @Request() req,
+    @Param("id") id: string,
+    @Body() dto: UpdateMeetingPermissionsDto,
+  ) {
+    return this.meetingsService.updatePermissions(id, req.user.id, dto);
+  }
+
+  @Post(":id/participants/:userId/mute")
+  muteParticipant(
+    @Request() req,
+    @Param("id") id: string,
+    @Param("userId") userId: string,
+  ) {
+    return this.meetingsService.muteParticipant(id, req.user.id, userId);
+  }
+
   @Patch(":id/status")
   updateParticipantStatus(
     @Request() req,
@@ -90,8 +117,12 @@ export class MeetingsController {
   }
 
   @Get(":id/messages")
-  getMessages(@Request() req, @Param("id") id: string) {
-    return this.meetingsService.getMessages(id, req.user.id);
+  getMessages(
+    @Request() req,
+    @Param("id") id: string,
+    @Query("after") after?: string,
+  ) {
+    return this.meetingsService.getMessages(id, req.user.id, after);
   }
 
   @Get(":id/participants-status")
@@ -102,5 +133,33 @@ export class MeetingsController {
   @Post(":id/livekit-token")
   getLivekitToken(@Request() req, @Param("id") id: string) {
     return this.meetingsService.getLivekitToken(id, req.user.id);
+  }
+
+  @Post(":id/share-link")
+  generateShareLink(@Request() req, @Param("id") id: string) {
+    return this.meetingsService.generateShareLink(id, req.user.id);
+  }
+
+  @Get("share/:token")
+  validateShareToken(@Param("token") token: string) {
+    return this.meetingsService.validateShareToken(token);
+  }
+
+  @Post(":id/participants")
+  addParticipants(
+    @Request() req,
+    @Param("id") id: string,
+    @Body() body: { emails: string[] },
+  ) {
+    return this.meetingsService.addParticipants(id, req.user.id, body.emails);
+  }
+
+  @Delete(":id/participants/:userId")
+  removeParticipant(
+    @Request() req,
+    @Param("id") id: string,
+    @Param("userId") userId: string,
+  ) {
+    return this.meetingsService.removeParticipant(id, req.user.id, userId);
   }
 }

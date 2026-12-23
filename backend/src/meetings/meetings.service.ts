@@ -3,14 +3,21 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ServiceUnavailableException,
+  Optional,
 } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { AccountStatus } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { EmailService } from "../email/email.service";
 import { NotificationsService } from "../notifications/notifications.service";
 import { CreateMeetingDto } from "./dto/create-meeting.dto";
 import { UpdateMeetingDto } from "./dto/update-meeting.dto";
 import { UpdateParticipantStatusDto } from "./dto/update-participant-status.dto";
-import { AccessToken } from "livekit-server-sdk";
+import { UpdateMeetingPermissionsDto } from "./dto/update-meeting-permissions.dto";
+import { MeetingsGateway } from "./meetings.gateway";
+import { AccessToken, RoomServiceClient, TrackSource } from "livekit-server-sdk";
+import { generateOpaqueToken } from "../auth/utils/token.util";
 
 @Injectable()
 export class MeetingsService {
@@ -18,7 +25,32 @@ export class MeetingsService {
     private prisma: PrismaService,
     private emailService: EmailService,
     private notificationsService: NotificationsService,
+    private configService: ConfigService,
+    @Optional() private meetingsGateway?: MeetingsGateway,
   ) {}
+
+  private getRoomServiceClient(): RoomServiceClient | null {
+    const apiKey = this.configService.get<string>("LIVEKIT_API_KEY");
+    const apiSecret = this.configService.get<string>("LIVEKIT_API_SECRET");
+    const livekitUrl = this.configService.get<string>("LIVEKIT_URL");
+    if (!apiKey || !apiSecret || !livekitUrl) return null;
+
+    const httpUrl = livekitUrl
+      .replace(/^wss:\/\//i, "https://")
+      .replace(/^ws:\/\//i, "http://");
+    return new RoomServiceClient(httpUrl, apiKey, apiSecret);
+  }
+
+  private validateMeetingLink(link?: string): string {
+    if (!link) {
+      return `meetora.app/join/${generateOpaqueToken(8)}`;
+    }
+    const trimmed = link.trim();
+    if (/^javascript:/i.test(trimmed) || /^data:/i.test(trimmed) || /^vbscript:/i.test(trimmed)) {
+      throw new BadRequestException("Invalid meeting link protocol");
+    }
+    return trimmed;
+  }
 
   async create(userId: string, createMeetingDto: CreateMeetingDto) {
     const { participantEmails, ...meetingData } = createMeetingDto;
@@ -26,6 +58,10 @@ export class MeetingsService {
     // Validate that endTime is after startTime
     const startTime = new Date(createMeetingDto.startTime);
     const endTime = new Date(createMeetingDto.endTime);
+
+    if (Number.isNaN(startTime.getTime()) || Number.isNaN(endTime.getTime())) {
+      throw new BadRequestException("Invalid start or end time");
+    }
 
     if (endTime <= startTime) {
       throw new BadRequestException("End time must be after start time");
@@ -41,19 +77,22 @@ export class MeetingsService {
         lastName: true,
       },
     });
+    if (!host) {
+      throw new NotFoundException("Host user not found");
+    }
+
+    const meetingLink = this.validateMeetingLink(createMeetingDto.meetingLink);
 
     // Create meeting
     const meeting = await this.prisma.meeting.create({
       data: {
         ...meetingData,
-        startTime: new Date(createMeetingDto.startTime),
-        endTime: new Date(createMeetingDto.endTime),
+        startTime,
+        endTime,
         timezone: createMeetingDto.timezone || "UTC",
         meetingType: createMeetingDto.meetingType || "scheduled",
         hostId: userId,
-        meetingLink:
-          createMeetingDto.meetingLink ||
-          `meetora.app/join/${Math.random().toString(36).substring(7)}`,
+        meetingLink,
       },
       include: {
         host: {
@@ -81,15 +120,27 @@ export class MeetingsService {
       },
     });
 
-    // Add participants if provided and send invitations
+    // Add participants if provided (normalized, deduplicated, excluding host)
     if (participantEmails && participantEmails.length > 0) {
-      const users = await this.prisma.user.findMany({
-        where: {
-          email: {
-            in: participantEmails,
-          },
-        },
-      });
+      const hostEmail = host.email.toLowerCase().trim();
+      const normalizedEmails = Array.from(
+        new Set(
+          participantEmails
+            .map((e) => e.toLowerCase().trim())
+            .filter((e) => e && e !== hostEmail),
+        ),
+      );
+
+      const users =
+        normalizedEmails.length > 0
+          ? await this.prisma.user.findMany({
+              where: {
+                email: {
+                  in: normalizedEmails,
+                },
+              },
+            })
+          : [];
 
       if (users.length > 0) {
         // Add participants to meeting
@@ -99,6 +150,7 @@ export class MeetingsService {
             userId: user.id,
             status: "invited",
           })),
+          skipDuplicates: true,
         });
 
         // Send email invitations to each participant
@@ -115,11 +167,20 @@ export class MeetingsService {
               description: meeting.description,
             });
           } catch (error) {
-            // Log email error but don't fail the meeting creation
             console.error(
-              `Failed to send invitation email to ${user.email}:`,
-              error,
+              `Failed to send invitation email for meeting ${meeting.id}`,
             );
+          }
+
+          try {
+            await this.notificationsService?.createMeetingInvitation(
+              user.id,
+              meeting.title,
+              meeting.id,
+              hostName,
+            );
+          } catch {
+            // Non-blocking notification failure
           }
         }
       }
@@ -143,10 +204,18 @@ export class MeetingsService {
     };
 
     if (query?.status) {
+      const allowedStatuses = ["scheduled", "in_progress", "completed", "cancelled"];
+      if (!allowedStatuses.includes(query.status)) {
+        throw new BadRequestException("Invalid meeting status filter");
+      }
       where.status = query.status;
     }
 
     if (query?.type) {
+      const allowedTypes = ["scheduled", "instant", "recurring"];
+      if (!allowedTypes.includes(query.type)) {
+        throw new BadRequestException("Invalid meeting type filter");
+      }
       where.meetingType = query.type;
     }
 
@@ -179,6 +248,7 @@ export class MeetingsService {
       orderBy: {
         startTime: "asc",
       },
+      take: 200,
     });
 
     return meetings;
@@ -241,6 +311,7 @@ export class MeetingsService {
       orderBy: {
         startTime: "asc",
       },
+      take: 100,
     });
   }
 
@@ -281,6 +352,7 @@ export class MeetingsService {
       orderBy: {
         createdAt: "desc",
       },
+      take: 100,
     });
   }
 
@@ -343,6 +415,7 @@ export class MeetingsService {
       orderBy: {
         startTime: "desc",
       },
+      take: 100,
     });
   }
 
@@ -437,24 +510,36 @@ export class MeetingsService {
       throw new ForbiddenException("Only the host can update this meeting");
     }
 
-    // Validate times if both are provided
-    if (updateMeetingDto.startTime && updateMeetingDto.endTime) {
-      const startTime = new Date(updateMeetingDto.startTime);
-      const endTime = new Date(updateMeetingDto.endTime);
+    // Validate merged time range (prevents single-sided update inverting interval)
+    const nextStart = updateMeetingDto.startTime
+      ? new Date(updateMeetingDto.startTime)
+      : meeting.startTime;
+    const nextEnd = updateMeetingDto.endTime
+      ? new Date(updateMeetingDto.endTime)
+      : meeting.endTime;
 
-      if (endTime <= startTime) {
-        throw new BadRequestException("End time must be after start time");
-      }
+    if (Number.isNaN(nextStart.getTime()) || Number.isNaN(nextEnd.getTime())) {
+      throw new BadRequestException("Invalid start or end time");
+    }
+
+    if (nextEnd <= nextStart) {
+      throw new BadRequestException("End time must be after start time");
     }
 
     const dataToUpdate: any = { ...updateMeetingDto };
 
+    if (updateMeetingDto.meetingLink !== undefined) {
+      dataToUpdate.meetingLink = this.validateMeetingLink(
+        updateMeetingDto.meetingLink,
+      );
+    }
+
     if (updateMeetingDto.startTime) {
-      dataToUpdate.startTime = new Date(updateMeetingDto.startTime);
+      dataToUpdate.startTime = nextStart;
     }
 
     if (updateMeetingDto.endTime) {
-      dataToUpdate.endTime = new Date(updateMeetingDto.endTime);
+      dataToUpdate.endTime = nextEnd;
     }
 
     return this.prisma.meeting.update({
@@ -495,7 +580,13 @@ export class MeetingsService {
       throw new ForbiddenException("Only the host can cancel this meeting");
     }
 
-    return this.prisma.meeting.update({
+    if (meeting.status === "cancelled" || meeting.status === "completed") {
+      throw new BadRequestException(
+        `Cannot cancel a meeting that is already ${meeting.status}`,
+      );
+    }
+
+    const cancelled = await this.prisma.meeting.update({
       where: { id },
       data: { status: "cancelled" },
       include: {
@@ -523,6 +614,23 @@ export class MeetingsService {
         },
       },
     });
+
+    const hostName = `${cancelled.host.firstName} ${cancelled.host.lastName}`.trim();
+    for (const participant of cancelled.participants) {
+      if (participant.userId === userId) continue;
+      try {
+        await this.notificationsService?.createMeetingCancelled(
+          participant.userId,
+          cancelled.title,
+          cancelled.id,
+          hostName,
+        );
+      } catch {
+        // Non-blocking
+      }
+    }
+
+    return cancelled;
   }
 
   async updateParticipantStatus(
@@ -530,16 +638,30 @@ export class MeetingsService {
     userId: string,
     updateStatusDto: UpdateParticipantStatusDto,
   ) {
-    // Find participant record
+    // Verify participant record and meeting state
     const participant = await this.prisma.meetingParticipant.findFirst({
       where: {
         meetingId,
         userId,
       },
+      include: {
+        meeting: {
+          select: { status: true },
+        },
+      },
     });
 
     if (!participant) {
       throw new NotFoundException("Participant not found");
+    }
+
+    if (
+      participant.meeting.status === "cancelled" ||
+      participant.meeting.status === "completed"
+    ) {
+      throw new BadRequestException(
+        "Cannot update status for a cancelled or completed meeting",
+      );
     }
 
     return this.prisma.meetingParticipant.update({
@@ -572,12 +694,21 @@ export class MeetingsService {
     });
   }
 
-  async getMessages(meetingId: string, userId: string) {
+  async getMessages(meetingId: string, userId: string, after?: string) {
     // Verify user has access to meeting
     await this.findOne(meetingId, userId);
 
+    const where: any = { meetingId };
+    if (after) {
+      const afterDate = new Date(after);
+      if (Number.isNaN(afterDate.getTime())) {
+        throw new BadRequestException("Invalid 'after' timestamp");
+      }
+      where.createdAt = { gt: afterDate };
+    }
+
     return this.prisma.meetingMessage.findMany({
-      where: { meetingId },
+      where,
       include: {
         user: {
           select: {
@@ -589,8 +720,9 @@ export class MeetingsService {
         },
       },
       orderBy: {
-        createdAt: 'asc',
+        createdAt: "asc",
       },
+      take: 200,
     });
   }
 
@@ -620,23 +752,21 @@ export class MeetingsService {
   }
 
   async joinPersonalRoom(roomId: string, userId: string) {
-    // Extract host user ID from personal room ID
-    // Format: personal-emailusername-userid6chars
-    // Example: personal-john-a1b2c3
-    
-    if (!roomId.startsWith('personal-')) {
-      throw new BadRequestException('Invalid personal room ID');
+    if (!roomId || !roomId.startsWith("personal-")) {
+      throw new BadRequestException("Invalid personal room ID");
     }
 
-    // Extract the 6-char user ID from the end
-    const parts = roomId.split('-');
+    const parts = roomId.split("-");
     if (parts.length < 3) {
-      throw new BadRequestException('Invalid personal room format');
+      throw new BadRequestException("Invalid personal room format");
     }
-    
-    const shortUserId = parts[parts.length - 1]; // Last 6 chars of user ID
-    
-    // Find the host user by matching the first 6 characters of their ID
+
+    const shortUserId = parts[parts.length - 1];
+    // Reject overly short or non-hex prefixes to block enumeration/IDOR
+    if (!/^[a-f0-9]{6,12}$/i.test(shortUserId)) {
+      throw new BadRequestException("Invalid personal room format");
+    }
+
     const hostUser = await this.prisma.user.findFirst({
       where: {
         id: {
@@ -649,62 +779,52 @@ export class MeetingsService {
         firstName: true,
         lastName: true,
         profileImage: true,
+        accountStatus: true,
       },
     });
 
     if (!hostUser) {
-      throw new NotFoundException('Personal room host not found');
+      throw new NotFoundException("Personal room host not found");
+    }
+
+    if (
+      hostUser.accountStatus === AccountStatus.SUSPENDED ||
+      hostUser.accountStatus === AccountStatus.DISABLED
+    ) {
+      throw new ForbiddenException("Personal room host account is inactive");
     }
 
     // Check if an active instant meeting already exists for this personal room
     const existingMeeting = await this.prisma.meeting.findFirst({
       where: {
         hostId: hostUser.id,
-        meetingType: 'instant',
+        meetingType: "instant",
         meetingLink: {
           contains: roomId,
         },
-        status: 'in_progress',
+        status: "in_progress",
       },
       include: {
-        host: {
-          select: {
-            id: true,
-            email: true,
-            firstName: true,
-            lastName: true,
-            profileImage: true,
-          },
-        },
         participants: {
-          include: {
-            user: {
-              select: {
-                id: true,
-                email: true,
-                firstName: true,
-                lastName: true,
-                profileImage: true,
-              },
-            },
-          },
+          select: { userId: true, status: true },
         },
       },
     });
 
     if (existingMeeting) {
-      // Add current user as participant if not already present and not the host
       if (userId !== hostUser.id) {
-        const isParticipant = existingMeeting.participants.some(
+        const existingParticipant = existingMeeting.participants.find(
           (p) => p.userId === userId,
         );
-
-        if (!isParticipant) {
+        if (existingParticipant?.status === "declined") {
+          throw new ForbiddenException("You have been declined from this room");
+        }
+        if (!existingParticipant) {
           await this.prisma.meetingParticipant.create({
             data: {
               meetingId: existingMeeting.id,
-              userId: userId,
-              status: 'accepted',
+              userId,
+              status: "accepted",
             },
           });
         }
@@ -713,21 +833,390 @@ export class MeetingsService {
       return this.findOne(existingMeeting.id, userId);
     }
 
-    // Create new instant meeting for this personal room
+    // SECURITY (IDOR fix): Only the personal room OWNER may start a new meeting in their room.
+    // Non-owners cannot hijack or spin up meetings owned by another user.
+    if (userId !== hostUser.id) {
+      throw new ForbiddenException(
+        "This personal room has not been started by the host yet",
+      );
+    }
+
     const now = new Date();
-    const endTime = new Date(now.getTime() + 24 * 60 * 60 * 1000); // 24 hours from now
+    const endTime = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const frontendUrl = this.configService.get<string>(
+      "FRONTEND_URL",
+      "http://localhost:3002",
+    );
 
     const meeting = await this.prisma.meeting.create({
       data: {
         title: `${hostUser.firstName}'s Personal Room`,
         description: `Personal meeting room for ${hostUser.firstName} ${hostUser.lastName}`,
         startTime: now,
-        endTime: endTime,
-        timezone: 'UTC',
-        meetingType: 'instant',
-        status: 'in_progress',
+        endTime,
+        timezone: "UTC",
+        meetingType: "instant",
+        status: "in_progress",
         hostId: hostUser.id,
-        meetingLink: `${process.env.FRONTEND_URL || 'https://meetora.app'}/meetings/${roomId}`,
+        meetingLink: `${frontendUrl}/meetings/${roomId}`,
+      },
+    });
+
+    return this.findOne(meeting.id, userId);
+  }
+
+  async getLivekitToken(meetingId: string, userId: string) {
+    // Validate user has access to this meeting (host or participant)
+    const meeting = await this.findOne(meetingId, userId);
+
+    if (meeting.status === "cancelled" || meeting.status === "completed") {
+      throw new BadRequestException(
+        `Cannot join a meeting that is ${meeting.status}`,
+      );
+    }
+
+    const isHost = meeting.hostId === userId;
+    const participantRecord = meeting.participants.find(
+      (p) => p.userId === userId,
+    );
+
+    if (!isHost && participantRecord?.status === "declined") {
+      throw new ForbiddenException(
+        "You cannot join a meeting you have declined",
+      );
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        accountStatus: true,
+      },
+    });
+
+    if (!user) {
+      throw new NotFoundException("User not found");
+    }
+
+    if (
+      user.accountStatus === AccountStatus.SUSPENDED ||
+      user.accountStatus === AccountStatus.DISABLED
+    ) {
+      throw new ForbiddenException("Account is not active");
+    }
+
+    const apiKey = this.configService.get<string>("LIVEKIT_API_KEY");
+    const apiSecret = this.configService.get<string>("LIVEKIT_API_SECRET");
+    const livekitUrl = this.configService.get<string>("LIVEKIT_URL");
+    const nodeEnv = this.configService.get<string>("NODE_ENV", "development");
+    const tokenTtl = this.configService.get<string>("LIVEKIT_TOKEN_TTL", "2h");
+
+    if (!apiKey || !apiSecret || !livekitUrl) {
+      throw new ServiceUnavailableException(
+        "LiveKit is not configured on this server",
+      );
+    }
+
+    // Require encrypted WSS in production
+    if (nodeEnv === "production" && !livekitUrl.startsWith("wss://")) {
+      throw new ServiceUnavailableException(
+        "LiveKit URL must use wss:// in production",
+      );
+    }
+
+    const roomName = meetingId;
+    // Opaque user.id identity (never email PII)
+    const participantIdentity = user.id;
+    const participantName = `${user.firstName} ${user.lastName}`
+      .trim()
+      .slice(0, 100);
+    const role = isHost ? "host" : "participant";
+
+    const at = new AccessToken(apiKey, apiSecret, {
+      identity: participantIdentity,
+      name: participantName || "Participant",
+      ttl: tokenTtl,
+      metadata: JSON.stringify({ role }),
+    });
+
+    const roomPermissions = this.meetingsGateway?.getPermissions(meetingId) ?? {
+      allowScreenShare: true,
+      allowChat: true,
+      allowUnmute: true,
+    };
+    const canPublishSources: TrackSource[] =
+      isHost || roomPermissions.allowScreenShare
+        ? [
+            TrackSource.CAMERA,
+            TrackSource.MICROPHONE,
+            TrackSource.SCREEN_SHARE,
+            TrackSource.SCREEN_SHARE_AUDIO,
+          ]
+        : [TrackSource.CAMERA, TrackSource.MICROPHONE];
+
+    at.addGrant({
+      roomJoin: true,
+      room: roomName,
+      roomCreate: isHost,
+      roomAdmin: isHost,
+      canPublish: true,
+      canSubscribe: true,
+      canPublishData: true,
+      canPublishSources,
+    });
+
+    const token = await at.toJwt();
+
+    return {
+      token,
+      roomName,
+      livekitUrl,
+      role,
+      expiresIn: tokenTtl,
+      permissions: roomPermissions,
+    };
+  }
+
+  async generateShareLink(meetingId: string, userId: string) {
+    // Verify user is host
+    const meeting = await this.findOne(meetingId, userId);
+
+    if (meeting.hostId !== userId) {
+      throw new ForbiddenException(
+        "Only the host can generate a share link",
+      );
+    }
+
+    // Generate a secure share token
+    const shareToken = generateOpaqueToken(32);
+    const frontendUrl = this.configService.get<string>(
+      "FRONTEND_URL",
+      "http://localhost:3002",
+    );
+
+    // Store the share token in the meeting link (we'll use a metadata approach)
+    const shareLink = `${frontendUrl}/meetings/join/${shareToken}`;
+
+    // For now, we'll return the meeting ID as the token since we don't have a separate ShareToken table
+    // In production, you'd want to create a MeetingShareToken table
+    return {
+      shareLink: `${frontendUrl}/meetings/join/${meetingId}`,
+      meetingId: meeting.id,
+      expiresAt: meeting.endTime,
+    };
+  }
+
+  async validateShareToken(token: string) {
+    // For now, we're using meetingId as the token
+    // In production, you'd look up a MeetingShareToken table
+    const meeting = await this.prisma.meeting.findUnique({
+      where: { id: token },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        startTime: true,
+        endTime: true,
+        status: true,
+        meetingType: true,
+        host: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            profileImage: true,
+          },
+        },
+      },
+    });
+
+    if (!meeting) {
+      throw new NotFoundException("Meeting not found");
+    }
+
+    if (meeting.status === "cancelled") {
+      throw new BadRequestException("This meeting has been cancelled");
+    }
+
+    if (meeting.status === "completed") {
+      throw new BadRequestException("This meeting has ended");
+    }
+
+    return meeting;
+  }
+
+  async addParticipants(meetingId: string, userId: string, emails: string[]) {
+    // Verify user is host
+    const meeting = await this.findOne(meetingId, userId);
+
+    if (meeting.hostId !== userId) {
+      throw new ForbiddenException(
+        "Only the host can add participants",
+      );
+    }
+
+    if (!emails || emails.length === 0) {
+      throw new BadRequestException("At least one email is required");
+    }
+
+    if (emails.length > 50) {
+      throw new BadRequestException("Cannot add more than 50 participants at once");
+    }
+
+    // Get host information for email
+    const host = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+      },
+    });
+
+    // Normalize and deduplicate emails, excluding host
+    const hostEmail = host.email.toLowerCase().trim();
+    const normalizedEmails = Array.from(
+      new Set(
+        emails
+          .map((e) => e.toLowerCase().trim())
+          .filter((e) => e && e !== hostEmail),
+      ),
+    );
+
+    if (normalizedEmails.length === 0) {
+      throw new BadRequestException("No valid participant emails provided");
+    }
+
+    // Find users with these emails
+    const users = await this.prisma.user.findMany({
+      where: {
+        email: {
+          in: normalizedEmails,
+        },
+      },
+    });
+
+    if (users.length === 0) {
+      throw new BadRequestException("No registered users found with provided emails");
+    }
+
+    // Add participants (skip duplicates)
+    await this.prisma.meetingParticipant.createMany({
+      data: users.map((user) => ({
+        meetingId: meeting.id,
+        userId: user.id,
+        status: "invited",
+      })),
+      skipDuplicates: true,
+    });
+
+    // Send email invitations
+    const hostName = `${host.firstName} ${host.lastName}`;
+
+    for (const user of users) {
+      try {
+        await this.emailService.sendMeetingInvitation(user.email, {
+          title: meeting.title,
+          startTime: meeting.startTime,
+          endTime: meeting.endTime,
+          hostName,
+          meetingLink: meeting.meetingLink,
+          description: meeting.description,
+        });
+      } catch (error) {
+        console.error(
+          `Failed to send invitation email to ${user.email}`,
+        );
+      }
+
+      try {
+        await this.notificationsService?.createMeetingInvitation(
+          user.id,
+          meeting.title,
+          meeting.id,
+          hostName,
+        );
+      } catch {
+        // Non-blocking
+      }
+    }
+
+    // Return updated meeting
+    return this.findOne(meetingId, userId);
+  }
+
+  async removeParticipant(
+    meetingId: string,
+    requesterId: string,
+    participantUserId: string,
+  ) {
+    // Verify requester is host
+    const meeting = await this.findOne(meetingId, requesterId);
+
+    if (meeting.hostId !== requesterId) {
+      throw new ForbiddenException(
+        "Only the host can remove participants",
+      );
+    }
+
+    // Cannot remove host
+    if (participantUserId === meeting.hostId) {
+      throw new BadRequestException("Cannot remove the meeting host");
+    }
+
+    // Find and delete participant
+    const participant = await this.prisma.meetingParticipant.findFirst({
+      where: {
+        meetingId,
+        userId: participantUserId,
+      },
+    });
+
+    if (!participant) {
+      throw new NotFoundException("Participant not found in this meeting");
+    }
+
+    await this.prisma.meetingParticipant.delete({
+      where: { id: participant.id },
+    });
+
+    // Notify room immediately over Socket.IO & best-effort eject from LiveKit
+    this.meetingsGateway?.emitParticipantRemoved(
+      meetingId,
+      participantUserId,
+      requesterId,
+    );
+
+    const roomService = this.getRoomServiceClient();
+    if (roomService) {
+      roomService
+        .removeParticipant(meetingId, participantUserId)
+        .catch(() => undefined);
+    }
+
+    // Return updated meeting
+    return this.findOne(meetingId, requesterId);
+  }
+
+  async endMeeting(meetingId: string, requesterId: string) {
+    const meeting = await this.findOne(meetingId, requesterId);
+
+    if (meeting.hostId !== requesterId) {
+      throw new ForbiddenException("Only the host can end this meeting");
+    }
+
+    if (meeting.status === "completed" || meeting.status === "cancelled") {
+      return meeting;
+    }
+
+    const updated = await this.prisma.meeting.update({
+      where: { id: meetingId },
+      data: {
+        status: "completed",
+        endTime: new Date(),
       },
       include: {
         host: {
@@ -755,66 +1244,106 @@ export class MeetingsService {
       },
     });
 
-    // Add current user as participant if they're not the host
-    if (userId !== hostUser.id) {
-      await this.prisma.meetingParticipant.create({
-        data: {
-          meetingId: meeting.id,
-          userId: userId,
-          status: 'accepted',
-        },
-      });
+    this.meetingsGateway?.emitMeetingEnded(meetingId, requesterId);
+
+    const roomService = this.getRoomServiceClient();
+    if (roomService) {
+      roomService.deleteRoom(meetingId).catch(() => undefined);
     }
 
-    return this.findOne(meeting.id, userId);
+    return updated;
   }
 
-  async getLivekitToken(meetingId: string, userId: string) {
-    // Validate user has access to this meeting
-    await this.findOne(meetingId, userId);
+  async muteParticipant(
+    meetingId: string,
+    requesterId: string,
+    participantUserId: string,
+  ) {
+    const meeting = await this.findOne(meetingId, requesterId);
 
-    // Get user info for identity
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { email: true, firstName: true, lastName: true },
-    });
-
-    if (!user) {
-      throw new NotFoundException("User not found");
+    if (meeting.hostId !== requesterId) {
+      throw new ForbiddenException(
+        "Only the host can mute participants",
+      );
     }
 
-    const apiKey = process.env.LIVEKIT_API_KEY;
-    const apiSecret = process.env.LIVEKIT_API_SECRET;
-    const livekitUrl = process.env.LIVEKIT_URL || "wss://localhost:7880";
-
-    if (!apiKey || !apiSecret) {
-      throw new BadRequestException("LiveKit is not configured on this server");
+    if (participantUserId === meeting.hostId) {
+      throw new BadRequestException("Use your own mic control to mute yourself");
     }
 
-    const roomName = meetingId;
-    const participantIdentity = user.email;
-    const participantName = `${user.firstName} ${user.lastName}`;
-
-    const at = new AccessToken(apiKey, apiSecret, {
-      identity: participantIdentity,
-      name: participantName,
-      ttl: "2h",
+    const participant = await this.prisma.meetingParticipant.findFirst({
+      where: { meetingId, userId: participantUserId },
     });
 
-    at.addGrant({
-      roomJoin: true,
-      room: roomName,
-      canPublish: true,
-      canSubscribe: true,
-      canPublishData: true,
+    if (!participant) {
+      throw new NotFoundException("Participant not found in this meeting");
+    }
+
+    await this.prisma.meetingParticipant.update({
+      where: { id: participant.id },
+      data: { isMuted: true },
     });
 
-    const token = await at.toJwt();
+    this.meetingsGateway?.emitForceMute(
+      meetingId,
+      participantUserId,
+      requesterId,
+    );
+
+    // Best-effort LiveKit server-side mute of published microphone tracks
+    const roomService = this.getRoomServiceClient();
+    if (roomService) {
+      roomService
+        .listParticipants(meetingId)
+        .then(async (participants) => {
+          const target = participants.find(
+            (p) => p.identity === participantUserId,
+          );
+          if (!target) return;
+          for (const track of target.tracks ?? []) {
+            if (track.source === TrackSource.MICROPHONE && track.sid) {
+              await roomService
+                .mutePublishedTrack(
+                  meetingId,
+                  participantUserId,
+                  track.sid,
+                  true,
+                )
+                .catch(() => undefined);
+            }
+          }
+        })
+        .catch(() => undefined);
+    }
 
     return {
-      token,
-      roomName,
-      livekitUrl,
+      meetingId,
+      userId: participantUserId,
+      isMuted: true,
     };
+  }
+
+  async updatePermissions(
+    meetingId: string,
+    requesterId: string,
+    dto: UpdateMeetingPermissionsDto,
+  ) {
+    const meeting = await this.findOne(meetingId, requesterId);
+
+    if (meeting.hostId !== requesterId) {
+      throw new ForbiddenException(
+        "Only the host can update meeting permissions",
+      );
+    }
+
+    if (!this.meetingsGateway) {
+      return {
+        allowScreenShare: dto.allowScreenShare ?? true,
+        allowChat: dto.allowChat ?? true,
+        allowUnmute: dto.allowUnmute ?? true,
+      };
+    }
+
+    return this.meetingsGateway.updatePermissions(meetingId, dto, requesterId);
   }
 }
