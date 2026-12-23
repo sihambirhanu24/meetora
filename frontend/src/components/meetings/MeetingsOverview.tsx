@@ -68,7 +68,7 @@ export function MeetingsOverview() {
       <div className="bg-white border border-[#E2E8F0] rounded-lg p-5">
         <div className="flex items-start justify-between mb-4">
           <div>
-            <h3 className="text-sm font-semibold text-[#14213D]">Today's Agenda</h3>
+            <h3 className="text-sm font-semibold text-[#14213D]">Today&apos;s Agenda</h3>
             <p className="text-xs text-[#64748B] mt-1">
               {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}
             </p>
@@ -103,7 +103,7 @@ export function MeetingsOverview() {
                 <span className="text-xs text-green-600 font-medium">Available</span>
               </div>
             </div>
-            <p className="text-xs text-[#64748B] mt-1">{user?.firstName}'s Room</p>
+            <p className="text-xs text-[#64748B] mt-1">{user?.firstName}&apos;s Room</p>
           </div>
         </div>
         
