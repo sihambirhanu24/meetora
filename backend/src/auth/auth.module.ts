@@ -6,7 +6,9 @@ import { AuthController } from "./auth.controller";
 import { AuthService } from "./auth.service";
 import { JwtStrategy } from "./strategies/jwt.strategy";
 import { GoogleStrategy } from "./strategies/google.strategy";
+import { VerifiedEmailGuard } from "./guards/verified-email.guard";
 import { EmailModule } from "../email/email.module";
+import { NotificationsModule } from "../notifications/notifications.module";
 
 @Module({
   imports: [
@@ -14,33 +16,33 @@ import { EmailModule } from "../email/email.module";
     JwtModule.registerAsync({
       imports: [ConfigModule],
       useFactory: async (configService: ConfigService) => {
-        // Validate required secrets
         const jwtSecret = configService.get<string>("JWT_SECRET");
-        const jwtRefreshSecret = configService.get<string>("JWT_REFRESH_SECRET");
-        
-        if (!jwtSecret || !jwtRefreshSecret) {
+        const nodeEnv = configService.get<string>("NODE_ENV", "development");
+
+        if (!jwtSecret) {
           throw new Error(
-            "JWT secrets not configured! Please set JWT_SECRET and JWT_REFRESH_SECRET environment variables."
+            "JWT_SECRET is not configured. Set a strong secret in environment variables.",
           );
         }
 
-        // Warn if using weak/default secrets
         const weakSecrets = [
           "secret",
           "password",
-          "meetora-secret-key-change-this-in-production",
+          "meetora-secret-key",
           "change-this",
         ];
+        const isWeak =
+          jwtSecret.length < 32 ||
+          weakSecrets.some((weak) => jwtSecret.toLowerCase().includes(weak));
 
-        if (weakSecrets.some(weak => jwtSecret.toLowerCase().includes(weak))) {
+        if (isWeak) {
+          if (nodeEnv === "production") {
+            throw new Error(
+              "JWT_SECRET is too weak for production (minimum 32 random bytes).",
+            );
+          }
           console.warn(
-            "⚠️  WARNING: Using weak or default JWT_SECRET! Generate a secure secret with: openssl rand -base64 64"
-          );
-        }
-
-        if (jwtSecret === jwtRefreshSecret) {
-          console.warn(
-            "⚠️  WARNING: JWT_SECRET and JWT_REFRESH_SECRET should be different!"
+            "WARNING: JWT_SECRET appears weak. Generate one with: openssl rand -base64 64",
           );
         }
 
@@ -54,9 +56,10 @@ import { EmailModule } from "../email/email.module";
       inject: [ConfigService],
     }),
     EmailModule,
+    NotificationsModule,
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, GoogleStrategy],
-  exports: [AuthService],
+  providers: [AuthService, JwtStrategy, GoogleStrategy, VerifiedEmailGuard],
+  exports: [AuthService, VerifiedEmailGuard, JwtModule],
 })
 export class AuthModule {}

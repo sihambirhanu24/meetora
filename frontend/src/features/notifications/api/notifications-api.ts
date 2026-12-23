@@ -1,32 +1,51 @@
-import apiClient from '@/lib/api/axios';
-import { Notification } from '../types';
+import apiClient from '@/lib/api/axios'
+import type {
+  Notification,
+  NotificationPreferences,
+  UpdateNotificationPreferencesInput,
+} from '../types'
 
 export const notificationsApi = {
-  getAll: async (unreadOnly = false): Promise<Notification[]> => {
+  getAll: async (unreadOnly = false, type?: string): Promise<Notification[]> => {
     const response = await apiClient.get('/notifications', {
-      params: { unreadOnly },
-    });
-    return response.data;
+      params: {
+        unreadOnly,
+        ...(type ? { type } : {}),
+      },
+    })
+    return response.data
   },
 
   getUnreadCount: async (): Promise<number> => {
-    const response = await apiClient.get('/notifications/unread-count');
-    return response.data.count;
+    const response = await apiClient.get('/notifications/unread-count')
+    return response.data.count
+  },
+
+  getPreferences: async (): Promise<NotificationPreferences> => {
+    const response = await apiClient.get('/notifications/preferences')
+    return response.data
+  },
+
+  updatePreferences: async (
+    input: UpdateNotificationPreferencesInput
+  ): Promise<NotificationPreferences> => {
+    const response = await apiClient.put('/notifications/preferences', input)
+    return response.data
   },
 
   markAsRead: async (notificationIds: string[]): Promise<void> => {
-    await apiClient.post('/notifications/mark-read', { notificationIds });
+    await apiClient.post('/notifications/mark-read', { notificationIds })
   },
 
   markAllAsRead: async (): Promise<void> => {
-    await apiClient.post('/notifications/mark-all-read');
+    await apiClient.post('/notifications/mark-all-read')
   },
 
   deleteNotification: async (id: string): Promise<void> => {
-    await apiClient.delete(`/notifications/${id}`);
+    await apiClient.delete(`/notifications/${id}`)
   },
 
   deleteAllRead: async (): Promise<void> => {
-    await apiClient.delete('/notifications/read/all');
+    await apiClient.delete('/notifications/read/all')
   },
-};
+}

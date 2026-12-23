@@ -6,6 +6,10 @@ import type {
   UpdateParticipantStatusData,
   PendingInvite,
   TodayCountResponse,
+  LiveKitTokenResponse,
+  MeetingChatMessage,
+  MeetingParticipantLiveStatus,
+  MeetingRoomPermissions,
 } from '../types';
 
 export const meetingsApi = {
@@ -75,6 +79,74 @@ export const meetingsApi = {
     statusData: UpdateParticipantStatusData
   ): Promise<any> => {
     const { data } = await axios.patch(`/meetings/${id}/status`, statusData);
+    return data;
+  },
+
+  // Generate share link
+  generateShareLink: async (id: string): Promise<{ shareLink: string; meetingId: string; expiresAt: string }> => {
+    const { data } = await axios.post(`/meetings/${id}/share-link`);
+    return data;
+  },
+
+  // Validate share token
+  validateShareToken: async (token: string): Promise<Meeting> => {
+    const { data } = await axios.get(`/meetings/share/${token}`);
+    return data;
+  },
+
+  // Add participants
+  addParticipants: async (id: string, emails: string[]): Promise<Meeting> => {
+    const { data } = await axios.post(`/meetings/${id}/participants`, { emails });
+    return data;
+  },
+
+  // Remove participant (host only)
+  removeParticipant: async (id: string, userId: string): Promise<Meeting> => {
+    const { data } = await axios.delete(`/meetings/${id}/participants/${userId}`);
+    return data;
+  },
+
+  // Mint scoped LiveKit access token via HttpOnly cookie auth
+  getLivekitToken: async (id: string): Promise<LiveKitTokenResponse> => {
+    const { data } = await axios.post(`/meetings/${id}/livekit-token`);
+    return data;
+  },
+
+  // Fetch persisted meeting chat messages (supports ?after= ISO catch-up)
+  getMessages: async (id: string, after?: string): Promise<MeetingChatMessage[]> => {
+    const { data } = await axios.get(`/meetings/${id}/messages`, {
+      params: after ? { after } : undefined,
+    });
+    return data;
+  },
+
+  // Fetch participant live statuses (hand raised, muted, camera off)
+  getParticipantsStatus: async (id: string): Promise<MeetingParticipantLiveStatus[]> => {
+    const { data } = await axios.get(`/meetings/${id}/participants-status`);
+    return data;
+  },
+
+  // End meeting for all participants (host only)
+  endMeeting: async (id: string): Promise<Meeting> => {
+    const { data } = await axios.post(`/meetings/${id}/end`);
+    return data;
+  },
+
+  // Force mute a participant (host only)
+  muteParticipant: async (
+    id: string,
+    userId: string
+  ): Promise<{ meetingId: string; userId: string; isMuted: boolean }> => {
+    const { data } = await axios.post(`/meetings/${id}/participants/${userId}/mute`);
+    return data;
+  },
+
+  // Update in-meeting participant permissions (host only)
+  updatePermissions: async (
+    id: string,
+    permissions: Partial<MeetingRoomPermissions>
+  ): Promise<MeetingRoomPermissions> => {
+    const { data } = await axios.patch(`/meetings/${id}/permissions`, permissions);
     return data;
   },
 };

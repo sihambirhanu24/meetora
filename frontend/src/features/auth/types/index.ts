@@ -1,52 +1,74 @@
+import { AccountStatus } from '@/types/account-status'
+
 export interface User {
-  id: string;
-  email: string;
-  firstName: string;
-  lastName: string;
-  profileImage?: string;
-  jobTitle?: string;
-  bio?: string;
-  emailVerified: boolean;
-  accountStatus: string;
-  createdAt: string;
-  updatedAt: string;
+  id: string
+  email: string
+  firstName: string
+  lastName: string
+  profileImage?: string | null
+  jobTitle?: string | null
+  bio?: string | null
+  emailVerified: boolean
+  accountStatus: AccountStatus
+  hasPassword?: boolean
+  googleLinked?: boolean
+  googleEmail?: string | null
+  googleLinkedAt?: string | null
+  passwordChangedAt?: string | null
+  createdAt: string
+  updatedAt: string
 }
 
 export interface RegisterRequest {
-  email: string;
-  password: string;
-  firstName: string;
-  lastName: string;
+  email: string
+  password: string
+  firstName: string
+  lastName: string
 }
 
 export interface LoginRequest {
-  email: string;
-  password: string;
+  email: string
+  password: string
 }
 
 export interface ForgotPasswordRequest {
-  email: string;
+  email: string
 }
 
 export interface ResetPasswordRequest {
-  token: string;
-  newPassword: string;
+  token: string
+  newPassword: string
 }
 
 export interface ChangePasswordRequest {
-  currentPassword: string;
-  newPassword: string;
+  currentPassword: string
+  newPassword: string
 }
 
 export interface VerifyEmailRequest {
-  token: string;
+  token: string
+}
+
+export interface ResendVerificationRequest {
+  email: string
 }
 
 export interface AuthResponse {
-  user: User;
-  message?: string;
+  user: User
+  csrfToken?: string
+  message?: string
 }
 
 export interface MessageResponse {
-  message: string;
+  message: string
+}
+
+export interface SessionItem {
+  id: string
+  deviceInfo?: string | null
+  ipAddress?: string | null
+  createdAt: string
+  lastUsedAt?: string | null
+  expiresAt: string
+  isCurrent?: boolean
 }

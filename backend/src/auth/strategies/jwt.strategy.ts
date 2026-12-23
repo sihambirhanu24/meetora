@@ -5,6 +5,14 @@ import { ConfigService } from "@nestjs/config";
 import { AuthService } from "../auth.service";
 import { Request } from "express";
 
+export interface JwtPayload {
+  sub: string;
+  email: string;
+  sid?: string;
+  iat?: number;
+  exp?: number;
+}
+
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
@@ -13,25 +21,27 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
-        // Extract JWT from cookie first
-        (request: Request) => {
-          return request?.cookies?.access_token;
-        },
-        // Fallback to Authorization header
+        (request: Request) => request?.cookies?.access_token ?? null,
         ExtractJwt.fromAuthHeaderAsBearerToken(),
       ]),
       ignoreExpiration: false,
-      secretOrKey: configService.get<string>("JWT_SECRET"),
+      secretOrKey: configService.getOrThrow<string>("JWT_SECRET"),
     });
   }
 
-  async validate(payload: any) {
-    const user = await this.authService.validateUser(payload.sub);
+  async validate(payload: JwtPayload) {
+    if (!payload?.sub || typeof payload.sub !== "string") {
+      throw new UnauthorizedException();
+    }
 
+    const user = await this.authService.validateUser(payload.sub);
     if (!user) {
       throw new UnauthorizedException();
     }
 
-    return user;
+    return {
+      ...user,
+      sid: typeof payload.sid === "string" ? payload.sid : undefined,
+    };
   }
 }

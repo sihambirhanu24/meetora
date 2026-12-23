@@ -3,8 +3,8 @@ import {
   IsString,
   MinLength,
   MaxLength,
-  Matches,
 } from "class-validator";
+import { IsStrongPassword } from "../validators/password.validator";
 
 export class RegisterDto {
   @IsString()
@@ -20,12 +20,6 @@ export class RegisterDto {
   @IsEmail()
   email: string;
 
-  @IsString()
-  @MinLength(8, { message: "Password must be at least 8 characters long" })
-  @MaxLength(100)
-  @Matches(/^(?=.*[A-Z])(?=.*[@$!%*?&])/, {
-    message:
-      "Password must contain at least one uppercase letter and one special character",
-  })
+  @IsStrongPassword()
   password: string;
 }

@@ -46,11 +46,12 @@ export function useTodayCount() {
   });
 }
 
-export function useMeeting(id: string) {
+export function useMeeting(id: string, options?: { enabled?: boolean }) {
+  const enabled = options?.enabled ?? true;
   return useQuery({
     queryKey: MEETINGS_QUERY_KEYS.detail(id),
     queryFn: () => meetingsApi.getMeeting(id),
-    enabled: !!id,
+    enabled: Boolean(id) && enabled,
   });
 }
 
@@ -103,6 +104,57 @@ export function useUpdateParticipantStatus() {
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: MEETINGS_QUERY_KEYS.pendingInvites });
       queryClient.invalidateQueries({ queryKey: MEETINGS_QUERY_KEYS.upcoming });
+      queryClient.invalidateQueries({ queryKey: MEETINGS_QUERY_KEYS.detail(variables.id) });
+    },
+  });
+}
+
+export function useJoinPersonalRoom() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (roomId: string) => meetingsApi.joinPersonalRoom(roomId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: MEETINGS_QUERY_KEYS.all });
+      queryClient.invalidateQueries({ queryKey: MEETINGS_QUERY_KEYS.upcoming });
+      queryClient.invalidateQueries({ queryKey: MEETINGS_QUERY_KEYS.todayCount });
+    },
+  });
+}
+
+export function useGenerateShareLink() {
+  return useMutation({
+    mutationFn: (meetingId: string) => meetingsApi.generateShareLink(meetingId),
+  });
+}
+
+export function useValidateShareToken(token: string) {
+  return useQuery({
+    queryKey: ['meetings', 'share', token],
+    queryFn: () => meetingsApi.validateShareToken(token),
+    enabled: !!token,
+  });
+}
+
+export function useAddParticipants() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ id, emails }: { id: string; emails: string[] }) =>
+      meetingsApi.addParticipants(id, emails),
+    onSuccess: (_, variables) => {
+      queryClient.invalidateQueries({ queryKey: MEETINGS_QUERY_KEYS.detail(variables.id) });
+    },
+  });
+}
+
+export function useRemoveParticipant() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ id, userId }: { id: string; userId: string }) =>
+      meetingsApi.removeParticipant(id, userId),
+    onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: MEETINGS_QUERY_KEYS.detail(variables.id) });
     },
   });

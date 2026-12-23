@@ -33,15 +33,21 @@ export function MeetingReadyModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black bg-opacity-50">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="meeting-ready-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black bg-opacity-50"
+    >
       <div className="bg-white rounded-xl shadow-2xl max-w-md w-full overflow-hidden">
         {/* Header */}
         <div className="p-6 border-b border-gray-200">
           <div className="flex items-center justify-between">
-            <h2 className="text-2xl font-semibold text-gray-900">Your meeting is ready</h2>
+            <h2 id="meeting-ready-title" className="text-2xl font-semibold text-gray-900">Your meeting is ready</h2>
             <button
+              type="button"
               onClick={onClose}
-              className="text-gray-400 hover:text-gray-600 transition-colors"
+              className="text-gray-400 hover:text-gray-600 transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
               aria-label="Close"
             >
               <X className="w-6 h-6" />
@@ -80,7 +86,8 @@ export function MeetingReadyModal({
                   type="text"
                   value={meetingLink}
                   readOnly
-                  className="flex-1 bg-transparent text-sm text-gray-700 focus:outline-none"
+                  aria-label="Meeting link"
+                  className="flex-1 bg-transparent text-sm text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 rounded"
                 />
               </div>
               <button

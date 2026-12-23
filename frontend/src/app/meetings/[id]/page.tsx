@@ -1,223 +1,322 @@
-'use client';
+'use client'
 
-import { useEffect, useState } from 'react';
-import { useParams, useRouter } from 'next/navigation';
-import { useMeeting } from '@/features/meetings/hooks/use-meetings';
-import { useAuth } from '@/features/auth/hooks/use-auth';
-import { 
-  LiveKitRoom,
-  VideoConference,
-  RoomAudioRenderer,
-} from '@livekit/components-react';
-import '@livekit/components-styles';
+import { useCallback, useEffect, useState } from 'react'
+import dynamic from 'next/dynamic'
+import { useParams, useRouter } from 'next/navigation'
+import Link from 'next/link'
+import { Loader2, ShieldAlert } from 'lucide-react'
+import { useAuth } from '@/features/auth/hooks/use-auth'
+import { useMeeting } from '@/features/meetings/hooks/use-meetings'
+import { meetingsApi } from '@/features/meetings/api/meetings-api'
+import type { MeetingRoomPermissions } from '@/features/meetings/types'
+import { extractApiError } from '@/lib/api/error'
+import { Button } from '@/components/ui/button'
+import { ErrorState } from '@/components/ui/error-state'
+import { BrandLogo } from '@/components/layout/brand-logo'
+import { EnhancedPreJoinScreen } from '@/components/meetings/EnhancedPreJoinScreen'
+import { MeetingEndedView } from '@/components/meetings/room/meeting-ended-view'
+import type { MeetingExitReason } from '@/components/meetings/room/types'
+import type { LocalRecordingFile } from '@/components/meetings/room/use-local-recording'
+
+// Code-split LiveKit room bundle so pre-join lobby renders without loading LiveKit upfront
+const LiveMeetingRoom = dynamic(
+  () =>
+    import('@/components/meetings/room/live-meeting-room').then(
+      (mod) => mod.LiveMeetingRoom
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-[#0A1931] text-[#F6FAFD]">
+        <Loader2 className="size-8 animate-spin text-[#B3CFE5]" aria-hidden="true" />
+        <p className="text-sm text-[#B3CFE5]">Loading meeting room...</p>
+      </div>
+    ),
+  }
+)
+
+interface PreJoinConfig {
+  audioEnabled: boolean
+  videoEnabled: boolean
+  displayName: string
+  selectedAudioDevice?: string
+  selectedVideoDevice?: string
+}
 
 export default function MeetingRoomPage() {
-  const params = useParams();
-  const router = useRouter();
-  const { user } = useAuth();
-  
-  const meetingId = params.id as string;
-  const isPersonalRoom = meetingId.startsWith('personal-');
-  
-  // For personal rooms, we need to join/create the meeting first
+  const params = useParams()
+  const router = useRouter()
+  const { user, isLoading: authLoading } = useAuth()
+
+  const meetingId = params.id as string
+  const isPersonalRoom = meetingId.startsWith('personal-')
+
   const [actualMeetingId, setActualMeetingId] = useState<string | null>(
     isPersonalRoom ? null : meetingId
-  );
-  const [isJoiningPersonalRoom, setIsJoiningPersonalRoom] = useState(isPersonalRoom);
-  const [livekitToken, setLivekitToken] = useState<string>('');
-  const [livekitUrl, setLivekitUrl] = useState<string>('');
-  const [tokenError, setTokenError] = useState<string>('');
-  
-  const { data: meeting, isLoading, error } = useMeeting(actualMeetingId || '');
+  )
+  const [isJoiningPersonalRoom, setIsJoiningPersonalRoom] = useState(isPersonalRoom)
+  const [personalRoomError, setPersonalRoomError] = useState<string | null>(null)
 
-  // Join personal room on mount
+  const [showPreJoin, setShowPreJoin] = useState(true)
+  const [userConfig, setUserConfig] = useState<PreJoinConfig | null>(null)
+
+  const [livekitToken, setLivekitToken] = useState<string>('')
+  const [livekitUrl, setLivekitUrl] = useState<string>('')
+  const [initialPermissions, setInitialPermissions] =
+    useState<MeetingRoomPermissions | undefined>(undefined)
+  const [tokenError, setTokenError] = useState<string | null>(null)
+  const [tokenErrorStatus, setTokenErrorStatus] = useState<number | undefined>(
+    undefined
+  )
+  const [isFetchingToken, setIsFetchingToken] = useState(false)
+
+  const [exitState, setExitState] = useState<{
+    reason: MeetingExitReason
+    durationSeconds: number
+  } | null>(null)
+  const [localRecording, setLocalRecording] =
+    useState<LocalRecordingFile | null>(null)
+
+  const {
+    data: meeting,
+    isLoading: meetingLoading,
+    error: meetingError,
+  } = useMeeting(actualMeetingId || '', { enabled: Boolean(user) })
+
+  // Redirect unauthenticated users safely to sign-in with returnUrl
   useEffect(() => {
-    if (!isPersonalRoom || !isJoiningPersonalRoom || !user) return;
+    if (!authLoading && !user) {
+      router.replace(`/auth/sign-in?returnUrl=${encodeURIComponent(`/meetings/${meetingId}`)}`)
+    }
+  }, [authLoading, user, meetingId, router])
 
-    const joinRoom = async () => {
-      try {
-        const token = document.cookie.split('access_token=')[1]?.split(';')[0];
-        if (!token) {
-          throw new Error('No authentication token found');
-        }
-
-        const response = await fetch(
-          `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api'}/meetings/personal/${meetingId}/join`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${token}`,
-            },
-          }
-        );
-
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}));
-          throw new Error(errorData.message || 'Failed to join personal room');
-        }
-
-        const meeting = await response.json();
-        console.log('Personal room joined:', meeting);
-        setActualMeetingId(meeting.id);
-        setIsJoiningPersonalRoom(false);
-      } catch (error: any) {
-        console.error('Error joining personal room:', error);
-        setTokenError(error.message);
-        setIsJoiningPersonalRoom(false);
-      }
-    };
-
-    joinRoom();
-  }, [isPersonalRoom, isJoiningPersonalRoom, meetingId, user]);
-
-  // Get LiveKit token once we have the meeting ID
+  // Join personal room via HttpOnly-cookie authenticated apiClient (no document.cookie reads)
   useEffect(() => {
-    if (!actualMeetingId || !user) return;
+    if (!isPersonalRoom || !isJoiningPersonalRoom || !user) return
 
-    const getToken = async () => {
-      try {
-        const token = document.cookie.split('access_token=')[1]?.split(';')[0];
-        if (!token) {
-          throw new Error('No authentication token found');
-        }
+    let active = true
+    meetingsApi
+      .joinPersonalRoom(meetingId)
+      .then((joined) => {
+        if (!active) return
+        setActualMeetingId(joined.id)
+        setIsJoiningPersonalRoom(false)
+      })
+      .catch((err) => {
+        if (!active) return
+        const parsed = extractApiError(err, 'Failed to join personal room')
+        setPersonalRoomError(parsed.message)
+        setIsJoiningPersonalRoom(false)
+      })
 
-        const response = await fetch(
-          `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api'}/meetings/${actualMeetingId}/livekit-token`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${token}`,
-            },
-          }
-        );
+    return () => {
+      active = false
+    }
+  }, [isPersonalRoom, isJoiningPersonalRoom, meetingId, user])
 
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}));
-          throw new Error(errorData.message || 'Failed to get LiveKit token');
-        }
-
-        const data = await response.json();
-        console.log('LiveKit token received');
-        setLivekitToken(data.token);
-        setLivekitUrl(data.livekitUrl);
-      } catch (error: any) {
-        console.error('Error getting LiveKit token:', error);
-        setTokenError(error.message);
+  // Mint scoped LiveKit token via HttpOnly-cookie authenticated apiClient
+  const fetchLivekitToken = useCallback(async (): Promise<string | null> => {
+    if (!actualMeetingId) return null
+    setIsFetchingToken(true)
+    setTokenError(null)
+    setTokenErrorStatus(undefined)
+    try {
+      const data = await meetingsApi.getLivekitToken(actualMeetingId)
+      setLivekitToken(data.token)
+      setLivekitUrl(data.livekitUrl)
+      if (data.permissions) {
+        setInitialPermissions(data.permissions)
       }
-    };
+      return data.token
+    } catch (err) {
+      const parsed = extractApiError(err, 'Failed to connect to meeting room')
+      setTokenError(parsed.message)
+      setTokenErrorStatus(parsed.status)
+      return null
+    } finally {
+      setIsFetchingToken(false)
+    }
+  }, [actualMeetingId])
 
-    getToken();
-  }, [actualMeetingId, user]);
+  useEffect(() => {
+    if (!actualMeetingId || !user || !userConfig || exitState) return
+    if (livekitToken && livekitUrl) return
+    fetchLivekitToken()
+  }, [
+    actualMeetingId,
+    user,
+    userConfig,
+    exitState,
+    livekitToken,
+    livekitUrl,
+    fetchLivekitToken,
+  ])
 
-  // Leave meeting handler
-  const handleDisconnect = () => {
-    console.log('Disconnected from meeting');
-    router.push('/dashboard');
-  };
-
-  const handleError = (error: Error) => {
-    console.error('LiveKit error:', error);
-    setTokenError(error.message);
-  };
-
-  if (isLoading || isJoiningPersonalRoom) {
-    return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-white text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-white mx-auto mb-4"></div>
-          <p className="text-lg">
-            {isJoiningPersonalRoom ? 'Joining personal room...' : 'Joining meeting...'}
-          </p>
-        </div>
-      </div>
-    );
+  const handlePreJoinComplete = (config: PreJoinConfig) => {
+    setExitState(null)
+    setUserConfig(config)
+    setShowPreJoin(false)
   }
 
-  if (error || !meeting) {
-    return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-white text-center max-w-md">
-          <h2 className="text-2xl font-bold mb-2">Meeting not found</h2>
-          <p className="text-gray-400 mb-6">
-            This meeting may have ended or the link is invalid.
-          </p>
-          {tokenError && (
-            <div className="bg-red-900/20 border border-red-500 rounded-lg p-4 mb-6 text-left">
-              <p className="text-red-400 text-sm font-mono">{tokenError}</p>
-            </div>
-          )}
-          <button
-            onClick={() => router.push('/dashboard')}
-            className="px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-          >
-            Return to Dashboard
-          </button>
-        </div>
-      </div>
-    );
+  const handleExit = useCallback(
+    (reason: MeetingExitReason, durationSeconds: number) => {
+      setLivekitToken('')
+      setLivekitUrl('')
+      setExitState({ reason, durationSeconds })
+    },
+    []
+  )
+
+  const handleRejoin = () => {
+    setExitState(null)
+    setTokenError(null)
+    setShowPreJoin(true)
   }
 
-  if (!livekitToken || !livekitUrl) {
+  // Loading auth / personal room / meeting metadata
+  if (authLoading || !user || isJoiningPersonalRoom || (actualMeetingId && meetingLoading)) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-white text-center max-w-md">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-white mx-auto mb-4"></div>
-          <p className="text-lg mb-4">Connecting to meeting...</p>
-          {tokenError && (
-            <div className="bg-red-900/20 border border-red-500 rounded-lg p-4 text-left">
-              <p className="text-red-400 text-sm mb-2">Connection Error:</p>
-              <p className="text-red-300 text-xs font-mono">{tokenError}</p>
-              <button
-                onClick={() => router.push('/dashboard')}
-                className="mt-4 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors text-sm"
-              >
-                Return to Dashboard
-              </button>
-            </div>
-          )}
-        </div>
+      <div className="dark flex min-h-screen flex-col items-center justify-center bg-canvas px-4 text-ink-primary">
+        <Loader2 className="size-10 animate-spin text-primary" aria-hidden="true" />
+        <p className="mt-4 text-sm font-medium text-ink-secondary">
+          {isJoiningPersonalRoom ? 'Joining personal room...' : 'Loading meeting...'}
+        </p>
       </div>
-    );
+    )
   }
 
-  return (
-    <div className="min-h-screen bg-gray-900">
-      {/* Meeting Header */}
-      <div className="bg-gray-800 border-b border-gray-700 px-6 py-3 z-10 relative">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-white font-semibold text-lg">{meeting.title}</h1>
-            <p className="text-gray-400 text-sm">
-              {new Date(meeting.startTime).toLocaleString()}
-            </p>
+  // Personal room or meeting fetch error (handles 401/403 unauthorized & 404 cleanly)
+  if (personalRoomError || meetingError || !meeting) {
+    const parsed = meetingError
+      ? extractApiError(meetingError, 'Meeting not found')
+      : null
+    const isForbidden = parsed?.status === 403
+
+    return (
+      <div className="dark flex min-h-screen flex-col items-center justify-center bg-canvas px-4 py-12 text-ink-primary">
+        <div className="mb-8">
+          <BrandLogo size="lg" />
+        </div>
+        <div className="w-full max-w-md">
+          <ErrorState
+            title={isForbidden ? 'Access denied' : 'Meeting unavailable'}
+            description={
+              personalRoomError ||
+              parsed?.message ||
+              'This meeting may have ended, been cancelled, or you do not have permission to join.'
+            }
+            errorCode={isForbidden ? 'FORBIDDEN' : parsed?.status ? `HTTP ${parsed.status}` : undefined}
+            action={
+              <Button variant="primary" asChild>
+                <Link href="/dashboard">Return to Dashboard</Link>
+              </Button>
+            }
+          />
+        </div>
+      </div>
+    )
+  }
+
+  // Meeting already ended or cancelled
+  if (meeting.status === 'cancelled' || meeting.status === 'completed') {
+    return (
+      <MeetingEndedView
+        title={meeting.title}
+        reason={meeting.status === 'cancelled' ? 'cancelled' : 'completed'}
+      />
+    )
+  }
+
+  // Post-call / ended / removed state
+  if (exitState) {
+    return (
+      <MeetingEndedView
+        title={meeting.title}
+        reason={exitState.reason}
+        durationSeconds={exitState.durationSeconds}
+        recording={localRecording}
+        onRejoin={exitState.reason === 'left' ? handleRejoin : undefined}
+      />
+    )
+  }
+
+  // Pre-join lobby (real device checks + selection)
+  if (showPreJoin) {
+    return (
+      <EnhancedPreJoinScreen
+        meetingTitle={meeting.title}
+        meetingDescription={meeting.description}
+        userName={`${user.firstName} ${user.lastName}`.trim()}
+        hostName={`${meeting.host.firstName} ${meeting.host.lastName}`.trim()}
+        startTime={new Date(meeting.startTime)}
+        participantCount={meeting.participants?.length ?? 0}
+        requiresWaitingRoom={false}
+        onJoin={handlePreJoinComplete}
+        onCancel={() => router.push('/dashboard')}
+      />
+    )
+  }
+
+  // Fetching LiveKit token or token error
+  if (isFetchingToken || !livekitToken || !livekitUrl) {
+    return (
+      <div className="dark flex min-h-screen flex-col items-center justify-center bg-canvas px-4 py-12 text-ink-primary">
+        {tokenError ? (
+          <div className="w-full max-w-md">
+            <ErrorState
+              title={
+                tokenErrorStatus === 403
+                  ? 'Not authorized to join'
+                  : tokenErrorStatus === 503
+                    ? 'Video service unavailable'
+                    : 'Could not join meeting'
+              }
+              description={tokenError}
+              errorCode={tokenErrorStatus ? `HTTP ${tokenErrorStatus}` : undefined}
+              onRetry={
+                tokenErrorStatus !== 403 ? () => fetchLivekitToken() : undefined
+              }
+              action={
+                <Button variant="primary" size="sm" asChild>
+                  <Link href="/dashboard">
+                    <ShieldAlert className="size-4" aria-hidden="true" />
+                    Return to Dashboard
+                  </Link>
+                </Button>
+              }
+            />
           </div>
-          <button
-            onClick={() => router.push('/dashboard')}
-            className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors"
-          >
-            Leave Meeting
-          </button>
-        </div>
+        ) : (
+          <>
+            <Loader2 className="size-10 animate-spin text-primary" aria-hidden="true" />
+            <p className="mt-4 text-sm font-medium text-ink-secondary">
+              Connecting to meeting room...
+            </p>
+          </>
+        )}
       </div>
+    )
+  }
 
-      {/* LiveKit Video Conference */}
-      <div style={{ height: 'calc(100vh - 72px)' }}>
-        <LiveKitRoom
-          token={livekitToken}
-          serverUrl={livekitUrl}
-          connect={true}
-          onDisconnected={handleDisconnect}
-          onError={handleError}
-          audio={true}
-          video={true}
-          style={{ height: '100%' }}
-        >
-          <VideoConference />
-          <RoomAudioRenderer />
-        </LiveKitRoom>
-      </div>
-    </div>
-  );
+  // Active LiveKit meeting room
+  return (
+    <LiveMeetingRoom
+      meeting={meeting}
+      currentUserId={user.id}
+      currentUserName={
+        userConfig?.displayName ||
+        `${user.firstName} ${user.lastName}`.trim()
+      }
+      livekitToken={livekitToken}
+      livekitUrl={livekitUrl}
+      initialAudioEnabled={userConfig?.audioEnabled ?? true}
+      initialVideoEnabled={userConfig?.videoEnabled ?? true}
+      selectedAudioDevice={userConfig?.selectedAudioDevice}
+      selectedVideoDevice={userConfig?.selectedVideoDevice}
+      initialPermissions={initialPermissions}
+      onExit={handleExit}
+      onRecordingReady={setLocalRecording}
+      onTokenRefresh={fetchLivekitToken}
+    />
+  )
 }

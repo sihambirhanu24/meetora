@@ -23,3 +23,21 @@ export class UpdateProfileDto {
   @MaxLength(100)
   jobTitle?: string;
 }
+
+export class UpdateAvatarDto {
+  @IsString()
+  @MaxLength(95000)
+  dataUrl: string;
+}
+
+export class DeleteAccountDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  currentPassword?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  confirmation?: string;
+}

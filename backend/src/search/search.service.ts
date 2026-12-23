@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 
 export interface SearchResult {
@@ -10,16 +10,23 @@ export interface SearchResult {
   metadata?: any;
 }
 
+const MAX_SEARCH_QUERY_LENGTH = 100;
+
 @Injectable()
 export class SearchService {
   constructor(private prisma: PrismaService) {}
 
-  async search(userId: string, query: string): Promise<SearchResult[]> {
-    if (!query || query.length < 2) {
+  async search(userId: string, rawQuery: string): Promise<SearchResult[]> {
+    const query = typeof rawQuery === "string" ? rawQuery.trim() : "";
+    if (query.length < 2) {
       return [];
     }
+    if (query.length > MAX_SEARCH_QUERY_LENGTH) {
+      throw new BadRequestException(
+        `Search query must be ${MAX_SEARCH_QUERY_LENGTH} characters or fewer`,
+      );
+    }
 
-    const searchTerm = `%${query.toLowerCase()}%`;
     const results: SearchResult[] = [];
 
     // Search meetings (where user is host or participant)
@@ -176,7 +183,6 @@ export class SearchService {
         id: true,
         firstName: true,
         lastName: true,
-        email: true,
         jobTitle: true,
         profileImage: true,
       },
@@ -191,10 +197,9 @@ export class SearchService {
         type: "person" as const,
         id: person.id,
         title: `${person.firstName} ${person.lastName}`,
-        subtitle: person.jobTitle || person.email,
+        subtitle: person.jobTitle || "Workspace member",
         url: `/profile/${person.id}`,
         metadata: {
-          email: person.email,
           profileImage: person.profileImage,
         },
       })),

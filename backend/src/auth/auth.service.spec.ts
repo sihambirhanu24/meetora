@@ -4,20 +4,39 @@ import {
   UnauthorizedException,
   BadRequestException,
   NotFoundException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
 } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
+import { ConfigService } from "@nestjs/config";
+import { AccountStatus } from "@prisma/client";
+import * as bcrypt from "bcrypt";
 import { AuthService } from "./auth.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { EmailService } from "../email/email.service";
-import * as bcrypt from "bcrypt";
+import { VerifiedEmailGuard } from "./guards/verified-email.guard";
+import { hashToken, safeEqual } from "./utils/token.util";
+import {
+  accessTokenCookieOptions,
+  refreshTokenCookieOptions,
+} from "./utils/cookie.util";
+import { validatePasswordStrength } from "./validators/password.validator";
 
 jest.mock("bcrypt");
 
-describe("AuthService", () => {
+describe("AuthService & Auth Security", () => {
   let service: AuthService;
-  let prismaService: PrismaService;
-  let emailService: EmailService;
-  let jwtService: JwtService;
+
+  const mockTx = {
+    refreshToken: {
+      updateMany: jest.fn(),
+      create: jest.fn(),
+    },
+    user: {
+      update: jest.fn(),
+    },
+  };
 
   const mockPrismaService = {
     user: {
@@ -26,6 +45,27 @@ describe("AuthService", () => {
       create: jest.fn(),
       update: jest.fn(),
     },
+    refreshToken: {
+      findUnique: jest.fn(),
+      findFirst: jest.fn(),
+      findMany: jest.fn(),
+      create: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+      deleteMany: jest.fn(),
+    },
+    loginAttempt: {
+      findFirst: jest.fn(),
+      count: jest.fn(),
+      create: jest.fn(),
+      deleteMany: jest.fn(),
+    },
+    $transaction: jest.fn((arg: any) => {
+      if (typeof arg === "function") {
+        return arg(mockTx);
+      }
+      return Promise.all(arg);
+    }),
   };
 
   const mockEmailService = {
@@ -35,6 +75,26 @@ describe("AuthService", () => {
 
   const mockJwtService = {
     sign: jest.fn(),
+    verify: jest.fn(),
+  };
+
+  const mockConfigService = {
+    get: jest.fn((key: string, defaultValue?: any) => {
+      const map: Record<string, string> = {
+        JWT_SECRET: "a-very-strong-test-secret-with-at-least-32-chars",
+        JWT_EXPIRATION: "15m",
+        NODE_ENV: "test",
+        FRONTEND_URL: "http://localhost:3002",
+      };
+      return map[key] ?? defaultValue;
+    }),
+    getOrThrow: jest.fn((key: string) => {
+      const map: Record<string, string> = {
+        JWT_SECRET: "a-very-strong-test-secret-with-at-least-32-chars",
+      };
+      if (!(key in map)) throw new Error(`Missing config ${key}`);
+      return map[key];
+    }),
   };
 
   beforeEach(async () => {
@@ -44,13 +104,23 @@ describe("AuthService", () => {
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: EmailService, useValue: mockEmailService },
         { provide: JwtService, useValue: mockJwtService },
+        { provide: ConfigService, useValue: mockConfigService },
       ],
     }).compile();
 
     service = module.get<AuthService>(AuthService);
-    prismaService = module.get<PrismaService>(PrismaService);
-    emailService = module.get<EmailService>(EmailService);
-    jwtService = module.get<JwtService>(JwtService);
+
+    // Sensible defaults for lockout & refresh creation
+    mockPrismaService.loginAttempt.findFirst.mockResolvedValue(null);
+    mockPrismaService.loginAttempt.count.mockResolvedValue(0);
+    mockPrismaService.loginAttempt.create.mockResolvedValue({});
+    mockPrismaService.refreshToken.create.mockResolvedValue({
+      id: "session-uuid-1",
+    });
+    mockPrismaService.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+    mockTx.refreshToken.updateMany.mockResolvedValue({ count: 1 });
+    mockTx.refreshToken.create.mockResolvedValue({ id: "session-uuid-2" });
+    mockJwtService.sign.mockReturnValue("jwt-token");
   });
 
   afterEach(() => {
@@ -58,7 +128,7 @@ describe("AuthService", () => {
   });
 
   // ─────────────────────────────────────────────
-  // Registration
+  // Registration (D5: soft verification gating)
   // ─────────────────────────────────────────────
   describe("register", () => {
     const registerDto = {
@@ -68,25 +138,29 @@ describe("AuthService", () => {
       lastName: "Doe",
     };
 
-    it("should successfully register a new user", async () => {
+    it("should register a new user as UNVERIFIED and store hashed verification token", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue(null);
-      mockPrismaService.user.create.mockResolvedValue({
-        id: "1",
-        email: "test@example.com",
-        firstName: "John",
-        lastName: "Doe",
-        emailVerified: false,
-        accountStatus: "active",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
+      mockPrismaService.user.create.mockImplementation(({ data }: any) =>
+        Promise.resolve({
+          id: "1",
+          ...data,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }),
+      );
       (bcrypt.hash as jest.Mock).mockResolvedValue("hashedPassword");
 
       const result = await service.register(registerDto);
 
       expect(result.message).toContain("Registration successful");
-      expect(mockPrismaService.user.create).toHaveBeenCalled();
-      expect(mockEmailService.sendVerificationEmail).toHaveBeenCalled();
+      const createData = mockPrismaService.user.create.mock.calls[0][0].data;
+      const emailedToken =
+        mockEmailService.sendVerificationEmail.mock.calls[0][1];
+      expect(createData.accountStatus).toBe(AccountStatus.UNVERIFIED);
+      expect(createData.emailVerified).toBe(false);
+      // DB stores SHA-256 hash, NEVER raw emailed token
+      expect(createData.emailVerificationToken).toBe(hashToken(emailedToken));
+      expect(createData.emailVerificationToken).not.toBe(emailedToken);
     });
 
     it("should normalize email to lowercase before storing", async () => {
@@ -97,7 +171,7 @@ describe("AuthService", () => {
         firstName: "John",
         lastName: "Doe",
         emailVerified: false,
-        accountStatus: "active",
+        accountStatus: AccountStatus.UNVERIFIED,
         createdAt: new Date(),
         updatedAt: new Date(),
       });
@@ -121,7 +195,7 @@ describe("AuthService", () => {
       );
     });
 
-    it("should NOT return passwordHash in registration response", async () => {
+    it("should NOT return sensitive fields in registration response", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue(null);
       mockPrismaService.user.create.mockResolvedValue({
         id: "1",
@@ -129,8 +203,12 @@ describe("AuthService", () => {
         firstName: "John",
         lastName: "Doe",
         passwordHash: "SECRET_HASH",
+        emailVerificationToken: "SECRET_TOK",
+        emailVerificationExpiresAt: new Date(),
+        passwordResetToken: "SECRET_RST",
+        passwordResetExpiresAt: new Date(),
         emailVerified: false,
-        accountStatus: "active",
+        accountStatus: AccountStatus.UNVERIFIED,
         createdAt: new Date(),
         updatedAt: new Date(),
       });
@@ -140,12 +218,15 @@ describe("AuthService", () => {
 
       expect(result.user).not.toHaveProperty("passwordHash");
       expect(result.user).not.toHaveProperty("passwordResetToken");
+      expect(result.user).not.toHaveProperty("passwordResetExpiresAt");
       expect(result.user).not.toHaveProperty("emailVerificationToken");
+      expect(result.user).not.toHaveProperty("emailVerificationExpiresAt");
+      expect(result.user.hasPassword).toBe(true);
     });
   });
 
   // ─────────────────────────────────────────────
-  // Login
+  // Login & Lockout
   // ─────────────────────────────────────────────
   describe("login", () => {
     const loginDto = {
@@ -157,35 +238,63 @@ describe("AuthService", () => {
       id: "1",
       email: "test@example.com",
       passwordHash: "hashedPassword",
-      accountStatus: "active",
+      accountStatus: AccountStatus.ACTIVE,
       firstName: "John",
       lastName: "Doe",
       emailVerified: true,
+      lockedUntil: null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };
 
-    it("should successfully login with correct credentials", async () => {
+    it("should login with valid credentials and include sid in JWT", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue(mockActiveUser);
+      mockPrismaService.user.update.mockResolvedValue(mockActiveUser);
       (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-      mockJwtService.sign.mockReturnValue("jwt-token");
 
-      const result = await service.login(loginDto);
+      const result = await service.login(loginDto, "Chrome", "127.0.0.1");
 
       expect(result.accessToken).toBe("jwt-token");
+      expect(result.sessionId).toBe("session-uuid-1");
       expect(result.user.email).toBe("test@example.com");
+      expect(mockJwtService.sign).toHaveBeenCalledWith({
+        sub: "1",
+        email: "test@example.com",
+        sid: "session-uuid-1",
+      });
+      // Stored refresh token is SHA-256 hash of returned token
+      const storedHash =
+        mockPrismaService.refreshToken.create.mock.calls[0][0].data.tokenHash;
+      expect(storedHash).toBe(hashToken(result.refreshToken));
+      expect(storedHash).not.toBe(result.refreshToken);
+    });
+
+    it("should allow UNVERIFIED user to login (D5 soft verification gating)", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue({
+        ...mockActiveUser,
+        emailVerified: false,
+        accountStatus: AccountStatus.UNVERIFIED,
+      });
+      mockPrismaService.user.update.mockResolvedValue({});
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+      const result = await service.login(loginDto);
+      expect(result.accessToken).toBe("jwt-token");
+      expect(result.user.accountStatus).toBe(AccountStatus.UNVERIFIED);
     });
 
     it("should NOT return sensitive fields in login response", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue(mockActiveUser);
+      mockPrismaService.user.update.mockResolvedValue({});
       (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-      mockJwtService.sign.mockReturnValue("jwt-token");
 
       const result = await service.login(loginDto);
 
       expect(result.user).not.toHaveProperty("passwordHash");
       expect(result.user).not.toHaveProperty("passwordResetToken");
       expect(result.user).not.toHaveProperty("emailVerificationToken");
+      expect(result.user).not.toHaveProperty("googleId");
+      expect(result.user).not.toHaveProperty("lockedUntil");
     });
 
     it("should throw UnauthorizedException with wrong password", async () => {
@@ -195,42 +304,105 @@ describe("AuthService", () => {
       await expect(service.login(loginDto)).rejects.toThrow(
         UnauthorizedException,
       );
+      expect(mockPrismaService.loginAttempt.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            success: false,
+            failureReason: "invalid_credentials",
+          }),
+        }),
+      );
     });
 
-    it("should throw UnauthorizedException if user not found", async () => {
+    it("should perform dummy bcrypt compare and throw UnauthorizedException if user not found", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue(null);
+      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
 
       await expect(service.login(loginDto)).rejects.toThrow(
         UnauthorizedException,
       );
+      expect(bcrypt.compare).toHaveBeenCalled();
+    });
+
+    it("should reject Google-only account attempting password login", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue({
+        ...mockActiveUser,
+        passwordHash: null,
+        googleId: "g-123",
+      });
+      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
+
+      await expect(service.login(loginDto)).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(bcrypt.compare).toHaveBeenCalled();
     });
 
     it("should throw UnauthorizedException if account is suspended", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue({
         ...mockActiveUser,
-        accountStatus: "suspended",
+        accountStatus: AccountStatus.SUSPENDED,
       });
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
       await expect(service.login(loginDto)).rejects.toThrow(
         UnauthorizedException,
       );
     });
 
-    it("should throw UnauthorizedException if account is deleted", async () => {
+    it("should throw UnauthorizedException if account is disabled", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue({
         ...mockActiveUser,
-        accountStatus: "deleted",
+        accountStatus: AccountStatus.DISABLED,
       });
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
       await expect(service.login(loginDto)).rejects.toThrow(
         UnauthorizedException,
+      );
+    });
+
+    it("should reject locked account with HTTP 429 without blocking event loop", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue({
+        ...mockActiveUser,
+        lockedUntil: new Date(Date.now() + 10 * 60 * 1000),
+      });
+
+      try {
+        await service.login(loginDto);
+        fail("Expected HttpException 429");
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(HttpException);
+        expect(err.getStatus()).toBe(HttpStatus.TOO_MANY_REQUESTS);
+      }
+    });
+
+    it("should lock account after 10 failed attempts", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue(mockActiveUser);
+      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
+      // First count in checkAccountLockout -> 9 (allowed); second after record -> 10 (lock!)
+      mockPrismaService.loginAttempt.count
+        .mockResolvedValueOnce(9)
+        .mockResolvedValueOnce(10);
+      mockPrismaService.user.update.mockResolvedValue({});
+
+      await expect(service.login(loginDto)).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(mockPrismaService.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "1" },
+          data: expect.objectContaining({
+            lockedUntil: expect.any(Date),
+          }),
+        }),
       );
     });
 
     it("should normalize email before looking up user", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue(mockActiveUser);
+      mockPrismaService.user.update.mockResolvedValue({});
       (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-      mockJwtService.sign.mockReturnValue("jwt-token");
 
       await service.login({ ...loginDto, email: "TEST@EXAMPLE.COM" });
 
@@ -241,56 +413,227 @@ describe("AuthService", () => {
   });
 
   // ─────────────────────────────────────────────
-  // Email Verification
+  // Refresh Token Rotation, Reuse & Expiration
   // ─────────────────────────────────────────────
-  describe("verifyEmail", () => {
-    it("should successfully verify email with valid, non-expired token", async () => {
-      const mockUser = {
-        id: "1",
-        emailVerificationToken: "valid-token",
-        emailVerificationExpiresAt: new Date(Date.now() + 10000),
-      };
+  describe("refresh token rotation & reuse detection", () => {
+    const rawOld = "raw-old-token-abc";
+    const oldHash = hashToken(rawOld);
+    const activeUser = {
+      id: "u1",
+      email: "u1@example.com",
+      accountStatus: AccountStatus.ACTIVE,
+      emailVerified: true,
+    };
 
-      mockPrismaService.user.findFirst.mockResolvedValue(mockUser);
+    it("should rotate valid refresh token atomically within the same family", async () => {
+      mockPrismaService.refreshToken.findUnique.mockResolvedValue({
+        id: "rt-1",
+        userId: "u1",
+        tokenHash: oldHash,
+        family: "fam-1",
+        isRevoked: false,
+        expiresAt: new Date(Date.now() + 60_000),
+        user: activeUser,
+      });
+
+      const res = await service.rotateRefreshToken(rawOld, "Firefox", "1.2.3.4");
+
+      expect(mockPrismaService.refreshToken.findUnique).toHaveBeenCalledWith({
+        where: { tokenHash: oldHash },
+        include: { user: true },
+      });
+      expect(mockTx.refreshToken.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "rt-1", isRevoked: false },
+        }),
+      );
+      expect(mockTx.refreshToken.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            userId: "u1",
+            family: "fam-1",
+            tokenHash: hashToken(res.refreshToken),
+          }),
+        }),
+      );
+      expect(res.sessionId).toBe("session-uuid-2");
+      expect(mockJwtService.sign).toHaveBeenCalledWith({
+        sub: "u1",
+        email: "u1@example.com",
+        sid: "session-uuid-2",
+      });
+    });
+
+    it("should detect reuse of an already-revoked token and revoke entire family", async () => {
+      mockPrismaService.refreshToken.findUnique.mockResolvedValue({
+        id: "rt-revoked",
+        userId: "u1",
+        tokenHash: oldHash,
+        family: "fam-compromised",
+        isRevoked: true,
+        expiresAt: new Date(Date.now() + 60_000),
+        user: activeUser,
+      });
+
+      await expect(service.rotateRefreshToken(rawOld)).rejects.toThrow(
+        "Token reuse detected",
+      );
+      expect(mockPrismaService.refreshToken.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { family: "fam-compromised", isRevoked: false },
+          data: expect.objectContaining({
+            isRevoked: true,
+            revokeReason: "token_reuse",
+          }),
+        }),
+      );
+    });
+
+    it("should treat concurrent rotation race (count=0) as reuse and revoke family", async () => {
+      mockPrismaService.refreshToken.findUnique.mockResolvedValue({
+        id: "rt-race",
+        userId: "u1",
+        tokenHash: oldHash,
+        family: "fam-race",
+        isRevoked: false,
+        expiresAt: new Date(Date.now() + 60_000),
+        user: activeUser,
+      });
+      mockTx.refreshToken.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.rotateRefreshToken(rawOld)).rejects.toThrow(
+        "Token reuse detected",
+      );
+      expect(mockPrismaService.refreshToken.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { family: "fam-race", isRevoked: false },
+        }),
+      );
+    });
+
+    it("should reject expired refresh token", async () => {
+      mockPrismaService.refreshToken.findUnique.mockResolvedValue({
+        id: "rt-expired",
+        userId: "u1",
+        tokenHash: oldHash,
+        family: "fam-1",
+        isRevoked: false,
+        expiresAt: new Date(Date.now() - 1000),
+        user: activeUser,
+      });
+
+      await expect(service.rotateRefreshToken(rawOld)).rejects.toThrow(
+        UnauthorizedException,
+      );
+    });
+
+    it("should reject refresh for suspended user and revoke family", async () => {
+      mockPrismaService.refreshToken.findUnique.mockResolvedValue({
+        id: "rt-susp",
+        userId: "u1",
+        tokenHash: oldHash,
+        family: "fam-susp",
+        isRevoked: false,
+        expiresAt: new Date(Date.now() + 60_000),
+        user: { ...activeUser, accountStatus: AccountStatus.SUSPENDED },
+      });
+
+      await expect(service.rotateRefreshToken(rawOld)).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(mockPrismaService.refreshToken.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { family: "fam-susp", isRevoked: false },
+        }),
+      );
+    });
+  });
+
+  // ─────────────────────────────────────────────
+  // Logout & Session Revocation
+  // ─────────────────────────────────────────────
+  describe("logout & session management", () => {
+    it("should revoke current session by sid on logout", async () => {
+      const revoked = await service.revokeSessionById(
+        "session-1",
+        "user-1",
+        "logout",
+      );
+      expect(revoked).toBe(true);
+      expect(mockPrismaService.refreshToken.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "session-1", userId: "user-1", isRevoked: false },
+          data: expect.objectContaining({
+            isRevoked: true,
+            revokeReason: "logout",
+          }),
+        }),
+      );
+    });
+
+    it("should revoke raw refresh token via O(1) SHA-256 hash", async () => {
+      await service.revokeRefreshToken("raw-tok", "user", "logout");
+      expect(mockPrismaService.refreshToken.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { tokenHash: hashToken("raw-tok"), isRevoked: false },
+        }),
+      );
+    });
+
+    it("should mark isCurrent accurately in getUserSessions", async () => {
+      mockPrismaService.refreshToken.findMany.mockResolvedValue([
+        { id: "s1", deviceInfo: "Chrome" },
+        { id: "s2", deviceInfo: "Safari" },
+      ]);
+      const sessions = await service.getUserSessions("user-1", "s2");
+      expect(sessions[0].isCurrent).toBe(false);
+      expect(sessions[1].isCurrent).toBe(true);
+    });
+
+    it("should reject revoking a session owned by another user", async () => {
+      mockPrismaService.refreshToken.findFirst.mockResolvedValue(null);
+      await expect(service.revokeSession("other-id", "user-1")).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
+
+  // ─────────────────────────────────────────────
+  // Email Verification & Resend
+  // ─────────────────────────────────────────────
+  describe("verifyEmail & resendVerification", () => {
+    it("should verify email by hashed token and promote UNVERIFIED -> ACTIVE", async () => {
+      mockPrismaService.user.findFirst.mockResolvedValue({
+        id: "1",
+        accountStatus: AccountStatus.UNVERIFIED,
+      });
       mockPrismaService.user.update.mockResolvedValue({});
 
       const result = await service.verifyEmail("valid-token");
 
+      expect(mockPrismaService.user.findFirst).toHaveBeenCalledWith({
+        where: {
+          emailVerificationToken: hashToken("valid-token"),
+          emailVerificationExpiresAt: { gte: expect.any(Date) },
+        },
+      });
       expect(result.message).toContain("Email verified");
       expect(mockPrismaService.user.update).toHaveBeenCalledWith({
-        where: { id: mockUser.id },
+        where: { id: "1" },
         data: {
           emailVerified: true,
+          accountStatus: AccountStatus.ACTIVE,
           emailVerificationToken: null,
           emailVerificationExpiresAt: null,
         },
       });
     });
 
-    it("should throw BadRequestException with invalid token", async () => {
-      mockPrismaService.user.findFirst.mockResolvedValue(null);
-
-      await expect(service.verifyEmail("invalid-token")).rejects.toThrow(
-        BadRequestException,
-      );
-    });
-
-    it("should throw BadRequestException with expired token", async () => {
-      // findFirst returns null because the query filters by gte: new Date()
-      mockPrismaService.user.findFirst.mockResolvedValue(null);
-
-      await expect(service.verifyEmail("expired-token")).rejects.toThrow(
-        BadRequestException,
-      );
-    });
-
-    it("should invalidate the token after successful verification", async () => {
-      const mockUser = {
+    it("should NOT override SUSPENDED status during verifyEmail", async () => {
+      mockPrismaService.user.findFirst.mockResolvedValue({
         id: "1",
-        emailVerificationToken: "valid-token",
-        emailVerificationExpiresAt: new Date(Date.now() + 10000),
-      };
-      mockPrismaService.user.findFirst.mockResolvedValue(mockUser);
+        accountStatus: AccountStatus.SUSPENDED,
+      });
       mockPrismaService.user.update.mockResolvedValue({});
 
       await service.verifyEmail("valid-token");
@@ -298,140 +641,102 @@ describe("AuthService", () => {
       expect(mockPrismaService.user.update).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            emailVerificationToken: null,
-            emailVerificationExpiresAt: null,
-          }),
-        }),
-      );
-    });
-  });
-
-  // ─────────────────────────────────────────────
-  // Forgot Password
-  // ─────────────────────────────────────────────
-  describe("forgotPassword", () => {
-    const forgotPasswordDto = { email: "test@example.com" };
-
-    it("should return generic message when user does NOT exist (prevent enumeration)", async () => {
-      mockPrismaService.user.findUnique.mockResolvedValue(null);
-
-      const result = await service.forgotPassword(forgotPasswordDto);
-
-      expect(result.message).toContain("If an account exists");
-      // Must NOT throw, must NOT indicate the email was not found
-    });
-
-    it("should return generic message and send reset email when user exists", async () => {
-      const mockUser = {
-        id: "1",
-        email: "test@example.com",
-        accountStatus: "active",
-      };
-      mockPrismaService.user.findUnique.mockResolvedValue(mockUser);
-      mockPrismaService.user.update.mockResolvedValue({});
-
-      const result = await service.forgotPassword(forgotPasswordDto);
-
-      expect(result.message).toContain("If an account exists");
-      expect(mockEmailService.sendPasswordResetEmail).toHaveBeenCalled();
-      expect(mockPrismaService.user.update).toHaveBeenCalled();
-    });
-
-    it("should generate a time-limited reset token and store it", async () => {
-      const mockUser = { id: "1", email: "test@example.com" };
-      mockPrismaService.user.findUnique.mockResolvedValue(mockUser);
-      mockPrismaService.user.update.mockResolvedValue({});
-
-      await service.forgotPassword(forgotPasswordDto);
-
-      const updateCall = mockPrismaService.user.update.mock.calls[0][0];
-      expect(updateCall.data.passwordResetToken).toBeDefined();
-      expect(updateCall.data.passwordResetExpiresAt).toBeInstanceOf(Date);
-      // Should expire roughly 1 hour from now
-      expect(
-        updateCall.data.passwordResetExpiresAt.getTime(),
-      ).toBeGreaterThan(Date.now());
-    });
-  });
-
-  // ─────────────────────────────────────────────
-  // Reset Password
-  // ─────────────────────────────────────────────
-  describe("resetPassword", () => {
-    const resetPasswordDto = {
-      token: "valid-reset-token",
-      newPassword: "NewPassword123!",
-    };
-
-    it("should successfully reset password with valid token", async () => {
-      const mockUser = {
-        id: "1",
-        passwordResetToken: "valid-reset-token",
-        passwordResetExpiresAt: new Date(Date.now() + 10000),
-      };
-
-      mockPrismaService.user.findFirst.mockResolvedValue(mockUser);
-      mockPrismaService.user.update.mockResolvedValue({});
-      (bcrypt.hash as jest.Mock).mockResolvedValue("newHashedPassword");
-
-      const result = await service.resetPassword(resetPasswordDto);
-
-      expect(result.message).toContain("Password reset");
-      expect(mockPrismaService.user.update).toHaveBeenCalled();
-    });
-
-    it("should invalidate the reset token after successful reset", async () => {
-      const mockUser = {
-        id: "1",
-        passwordResetToken: "valid-reset-token",
-        passwordResetExpiresAt: new Date(Date.now() + 10000),
-      };
-      mockPrismaService.user.findFirst.mockResolvedValue(mockUser);
-      mockPrismaService.user.update.mockResolvedValue({});
-      (bcrypt.hash as jest.Mock).mockResolvedValue("newHashedPassword");
-
-      await service.resetPassword(resetPasswordDto);
-
-      expect(mockPrismaService.user.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            passwordResetToken: null,
-            passwordResetExpiresAt: null,
+            accountStatus: AccountStatus.SUSPENDED,
           }),
         }),
       );
     });
 
-    it("should hash the new password before storing", async () => {
-      const mockUser = {
-        id: "1",
-        passwordResetToken: "valid-reset-token",
-        passwordResetExpiresAt: new Date(Date.now() + 10000),
-      };
-      mockPrismaService.user.findFirst.mockResolvedValue(mockUser);
-      mockPrismaService.user.update.mockResolvedValue({});
-      (bcrypt.hash as jest.Mock).mockResolvedValue("newHashedPassword");
-
-      await service.resetPassword(resetPasswordDto);
-
-      expect(bcrypt.hash).toHaveBeenCalledWith("NewPassword123!", 12);
-      const updateCall = mockPrismaService.user.update.mock.calls[0][0];
-      expect(updateCall.data.passwordHash).toBe("newHashedPassword");
-    });
-
-    it("should throw BadRequestException with expired token", async () => {
+    it("should throw BadRequestException with invalid or expired token", async () => {
       mockPrismaService.user.findFirst.mockResolvedValue(null);
-
-      await expect(service.resetPassword(resetPasswordDto)).rejects.toThrow(
+      await expect(service.verifyEmail("invalid-token")).rejects.toThrow(
         BadRequestException,
       );
     });
 
-    it("should throw BadRequestException with invalid token", async () => {
-      mockPrismaService.user.findFirst.mockResolvedValue(null);
+    it("should return generic message on resendVerificationEmail without leaking existence", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue(null);
+      const res = await service.resendVerificationEmail("nobody@example.com");
+      expect(res.message).toContain("If an unverified account exists");
+      expect(mockEmailService.sendVerificationEmail).not.toHaveBeenCalled();
+    });
+  });
 
+  // ─────────────────────────────────────────────
+  // Forgot Password & Reset Password
+  // ─────────────────────────────────────────────
+  describe("forgotPassword & resetPassword", () => {
+    it("should return generic message when user does NOT exist", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue(null);
+      const result = await service.forgotPassword({ email: "x@example.com" });
+      expect(result.message).toContain("If an account exists");
+    });
+
+    it("should store SHA-256 hashed reset token and send raw token in email", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue({
+        id: "1",
+        email: "test@example.com",
+        accountStatus: AccountStatus.ACTIVE,
+      });
+      mockPrismaService.user.update.mockResolvedValue({});
+
+      const result = await service.forgotPassword({
+        email: "test@example.com",
+      });
+
+      expect(result.message).toContain("If an account exists");
+      const rawToken =
+        mockEmailService.sendPasswordResetEmail.mock.calls[0][1];
+      const stored = mockPrismaService.user.update.mock.calls[0][0].data;
+      expect(stored.passwordResetToken).toBe(hashToken(rawToken));
+      expect(stored.passwordResetToken).not.toBe(rawToken);
+      expect(stored.passwordResetExpiresAt.getTime()).toBeGreaterThan(
+        Date.now(),
+      );
+    });
+
+    it("should reset password, update passwordChangedAt, clear token, and REVOKE ALL sessions", async () => {
+      mockPrismaService.user.findFirst.mockResolvedValue({
+        id: "1",
+        passwordResetToken: hashToken("valid-reset-token"),
+        passwordResetExpiresAt: new Date(Date.now() + 10000),
+      });
+      mockPrismaService.user.update.mockResolvedValue({});
+      (bcrypt.hash as jest.Mock).mockResolvedValue("newHashedPassword");
+
+      const result = await service.resetPassword({
+        token: "valid-reset-token",
+        newPassword: "NewPassword123!",
+      });
+
+      expect(result.message).toContain("Password reset");
+      expect(bcrypt.hash).toHaveBeenCalledWith("NewPassword123!", 12);
+      expect(mockPrismaService.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            passwordHash: "newHashedPassword",
+            passwordResetToken: null,
+            passwordResetExpiresAt: null,
+            passwordChangedAt: expect.any(Date),
+            lockedUntil: null,
+          }),
+        }),
+      );
+      expect(mockPrismaService.refreshToken.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { userId: "1", isRevoked: false },
+          data: expect.objectContaining({
+            isRevoked: true,
+            revokeReason: "password_reset",
+          }),
+        }),
+      );
+    });
+
+    it("should throw BadRequestException with invalid or expired reset token", async () => {
+      mockPrismaService.user.findFirst.mockResolvedValue(null);
       await expect(
-        service.resetPassword({ token: "bad-token", newPassword: "NewPass1!" }),
+        service.resetPassword({ token: "bad", newPassword: "NewPassword123!" }),
       ).rejects.toThrow(BadRequestException);
     });
   });
@@ -441,117 +746,295 @@ describe("AuthService", () => {
   // ─────────────────────────────────────────────
   describe("changePassword", () => {
     const userId = "user-id-123";
-    const changePasswordDto = {
+    const dto = {
       currentPassword: "OldPassword123!",
       newPassword: "NewPassword456!",
     };
-
     const mockUser = {
       id: userId,
       email: "test@example.com",
       passwordHash: "hashedOldPassword",
-      accountStatus: "active",
+      accountStatus: AccountStatus.ACTIVE,
     };
 
-    it("should successfully change password with correct current password", async () => {
+    it("should change password and update passwordChangedAt", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue(mockUser);
       (bcrypt.compare as jest.Mock).mockResolvedValue(true);
       (bcrypt.hash as jest.Mock).mockResolvedValue("hashedNewPassword");
       mockPrismaService.user.update.mockResolvedValue({});
 
-      const result = await service.changePassword(userId, changePasswordDto);
-
+      const result = await service.changePassword(userId, dto);
       expect(result.message).toContain("Password changed");
       expect(bcrypt.hash).toHaveBeenCalledWith("NewPassword456!", 12);
+      expect(mockPrismaService.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            passwordHash: "hashedNewPassword",
+            passwordChangedAt: expect.any(Date),
+          }),
+        }),
+      );
     });
 
-    it("should throw UnauthorizedException with incorrect current password", async () => {
+    it("should throw UnauthorizedException with wrong current password", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue(mockUser);
       (bcrypt.compare as jest.Mock).mockResolvedValue(false);
-
-      await expect(
-        service.changePassword(userId, changePasswordDto),
-      ).rejects.toThrow(UnauthorizedException);
+      await expect(service.changePassword(userId, dto)).rejects.toThrow(
+        UnauthorizedException,
+      );
     });
 
     it("should throw NotFoundException if user does not exist", async () => {
       mockPrismaService.user.findUnique.mockResolvedValue(null);
-
-      await expect(
-        service.changePassword("nonexistent-id", changePasswordDto),
-      ).rejects.toThrow(NotFoundException);
+      await expect(service.changePassword("missing", dto)).rejects.toThrow(
+        NotFoundException,
+      );
     });
 
-    it("should hash the new password before storing", async () => {
-      mockPrismaService.user.findUnique.mockResolvedValue(mockUser);
-      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-      (bcrypt.hash as jest.Mock).mockResolvedValue("hashedNewPassword");
-      mockPrismaService.user.update.mockResolvedValue({});
-
-      await service.changePassword(userId, changePasswordDto);
-
-      const updateCall = mockPrismaService.user.update.mock.calls[0][0];
-      expect(updateCall.data.passwordHash).toBe("hashedNewPassword");
-    });
-
-    it("should NOT store plaintext password", async () => {
-      mockPrismaService.user.findUnique.mockResolvedValue(mockUser);
-      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-      (bcrypt.hash as jest.Mock).mockResolvedValue("hashedNewPassword");
-      mockPrismaService.user.update.mockResolvedValue({});
-
-      await service.changePassword(userId, changePasswordDto);
-
-      const updateCall = mockPrismaService.user.update.mock.calls[0][0];
-      expect(updateCall.data.passwordHash).not.toBe("NewPassword456!");
+    it("should reject changePassword for Google-only accounts without password", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue({
+        ...mockUser,
+        passwordHash: null,
+      });
+      await expect(service.changePassword(userId, dto)).rejects.toThrow(
+        BadRequestException,
+      );
     });
   });
 
   // ─────────────────────────────────────────────
-  // validateUser (used by JwtStrategy)
+  // Google OAuth & Explicit Linking (D8)
   // ─────────────────────────────────────────────
-  describe("validateUser", () => {
-    it("should return sanitized user for valid, active user", async () => {
-      const mockUser = {
+  describe("Google OAuth & explicit linking (D8)", () => {
+    const googleProfile = {
+      email: "User@Gmail.com",
+      emailVerified: true,
+      firstName: "Ada",
+      lastName: "Lovelace",
+      profileImage: "https://example.com/p.png",
+      provider: "google" as const,
+      providerId: "google-sub-123",
+    };
+
+    it("should register a genuinely new verified Google user with null passwordHash", async () => {
+      mockPrismaService.user.findUnique
+        .mockResolvedValueOnce(null) // by googleId
+        .mockResolvedValueOnce(null); // by email
+      mockPrismaService.user.create.mockImplementation(({ data }: any) =>
+        Promise.resolve({ id: "g-user-1", ...data }),
+      );
+
+      const res = await service.googleLogin(googleProfile, "Chrome", "1.1.1.1");
+
+      const data = mockPrismaService.user.create.mock.calls[0][0].data;
+      expect(data.email).toBe("user@gmail.com");
+      expect(data.passwordHash).toBeNull();
+      expect(data.googleId).toBe("google-sub-123");
+      expect(data.emailVerified).toBe(true);
+      expect(data.accountStatus).toBe(AccountStatus.ACTIVE);
+      expect(res.user.hasPassword).toBe(false);
+      expect(res.user.googleLinked).toBe(true);
+    });
+
+    it("should NEVER auto-link or clear password when email already exists", async () => {
+      mockPrismaService.user.findUnique
+        .mockResolvedValueOnce(null) // not linked by googleId
+        .mockResolvedValueOnce({
+          id: "existing-1",
+          email: "user@gmail.com",
+          passwordHash: "existing-bcrypt-hash",
+          emailVerified: false,
+          accountStatus: AccountStatus.UNVERIFIED,
+        });
+
+      await expect(service.googleLogin(googleProfile)).rejects.toThrow(
+        new ConflictException("account_exists_link_required"),
+      );
+      expect(mockPrismaService.user.update).not.toHaveBeenCalled();
+    });
+
+    it("should reject unverified Google email", async () => {
+      await expect(
+        service.googleLogin({ ...googleProfile, emailVerified: false }),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
+    it("should reject suspended Google-linked account", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "g-susp",
+        googleId: "google-sub-123",
+        accountStatus: AccountStatus.SUSPENDED,
+      });
+
+      await expect(service.googleLogin(googleProfile)).rejects.toThrow(
+        UnauthorizedException,
+      );
+    });
+
+    it("should require password reauth in prepareGoogleLink", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue({
+        id: "u1",
+        passwordHash: "hash",
+        googleId: null,
+        accountStatus: AccountStatus.ACTIVE,
+      });
+      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
+
+      await expect(
+        service.prepareGoogleLink("u1", "wrong-pw"),
+      ).rejects.toThrow(UnauthorizedException);
+
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+      const { intentToken } = await service.prepareGoogleLink("u1", "right-pw");
+      expect(intentToken).toBeDefined();
+      expect(mockJwtService.sign).toHaveBeenCalledWith(
+        { sub: "u1", purpose: "google_link" },
+        { expiresIn: "5m" },
+      );
+    });
+
+    it("should link googleId in completeGoogleLink WITHOUT touching passwordHash", async () => {
+      mockJwtService.verify.mockReturnValue({
+        sub: "u1",
+        purpose: "google_link",
+      });
+      mockPrismaService.user.findUnique
+        .mockResolvedValueOnce({
+          id: "u1",
+          email: "existing@example.com",
+          passwordHash: "keep-this",
+          accountStatus: AccountStatus.ACTIVE,
+        })
+        .mockResolvedValueOnce(null); // googleId unused
+      mockPrismaService.user.update.mockImplementation(({ data }: any) =>
+        Promise.resolve({ id: "u1", passwordHash: "keep-this", ...data }),
+      );
+
+      await service.completeGoogleLink("intent-jwt", googleProfile);
+
+      const updateData = mockPrismaService.user.update.mock.calls[0][0].data;
+      expect(updateData.googleId).toBe("google-sub-123");
+      expect(updateData).not.toHaveProperty("passwordHash");
+      expect(updateData).not.toHaveProperty("email");
+    });
+
+    it("should refuse unlink if account has no password set (anti-lockout)", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue({
+        id: "u1",
+        googleId: "google-sub-123",
+        passwordHash: null,
+      });
+
+      await expect(
+        service.unlinkGoogleAccount("u1", "anything"),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  // ─────────────────────────────────────────────
+  // validateUser & VerifiedEmailGuard (D5)
+  // ─────────────────────────────────────────────
+  describe("validateUser & VerifiedEmailGuard", () => {
+    it("should return sanitized user for ACTIVE and UNVERIFIED users", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue({
         id: "1",
         email: "test@example.com",
         passwordHash: "SECRET",
-        emailVerificationToken: "SECRET",
-        passwordResetToken: "SECRET",
-        accountStatus: "active",
-        firstName: "John",
-        lastName: "Doe",
-        emailVerified: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      mockPrismaService.user.findUnique.mockResolvedValue(mockUser);
-
-      const result = await service.validateUser("1");
-
-      expect(result).not.toBeNull();
-      expect(result).not.toHaveProperty("passwordHash");
-      expect(result).not.toHaveProperty("emailVerificationToken");
-      expect(result).not.toHaveProperty("passwordResetToken");
-    });
-
-    it("should return null for non-existent user", async () => {
-      mockPrismaService.user.findUnique.mockResolvedValue(null);
-
-      const result = await service.validateUser("nonexistent");
-
-      expect(result).toBeNull();
-    });
-
-    it("should return null for suspended user (unauthenticated requests rejected)", async () => {
-      mockPrismaService.user.findUnique.mockResolvedValue({
-        id: "1",
-        accountStatus: "suspended",
+        accountStatus: AccountStatus.UNVERIFIED,
+        emailVerified: false,
       });
+      const user = await service.validateUser("1");
+      expect(user).not.toBeNull();
+      expect(user).not.toHaveProperty("passwordHash");
+    });
 
-      const result = await service.validateUser("1");
+    it("should return null for missing, SUSPENDED, or DISABLED user", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValueOnce(null);
+      expect(await service.validateUser("none")).toBeNull();
 
-      expect(result).toBeNull();
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "1",
+        accountStatus: AccountStatus.SUSPENDED,
+      });
+      expect(await service.validateUser("1")).toBeNull();
+
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "1",
+        accountStatus: AccountStatus.DISABLED,
+      });
+      expect(await service.validateUser("1")).toBeNull();
+    });
+
+    it("VerifiedEmailGuard should block UNVERIFIED users with 403 EMAIL_NOT_VERIFIED", () => {
+      const guard = new VerifiedEmailGuard();
+      const ctx: any = {
+        switchToHttp: () => ({
+          getRequest: () => ({
+            user: {
+              id: "u1",
+              emailVerified: false,
+              accountStatus: AccountStatus.UNVERIFIED,
+            },
+          }),
+        }),
+      };
+
+      expect(() => guard.canActivate(ctx)).toThrow(ForbiddenException);
+    });
+
+    it("VerifiedEmailGuard should allow verified ACTIVE users", () => {
+      const guard = new VerifiedEmailGuard();
+      const ctx: any = {
+        switchToHttp: () => ({
+          getRequest: () => ({
+            user: {
+              id: "u1",
+              emailVerified: true,
+              accountStatus: AccountStatus.ACTIVE,
+            },
+          }),
+        }),
+      };
+
+      expect(guard.canActivate(ctx)).toBe(true);
+    });
+  });
+
+  // ─────────────────────────────────────────────
+  // Utilities & Password Policy
+  // ─────────────────────────────────────────────
+  describe("crypto helpers, cookie flags & password validator", () => {
+    it("should configure SameSite=Lax, HttpOnly, and env-appropriate Secure flag", () => {
+      expect(accessTokenCookieOptions("production")).toMatchObject({
+        httpOnly: true,
+        secure: true,
+        sameSite: "lax",
+        path: "/",
+      });
+      expect(accessTokenCookieOptions("development")).toMatchObject({
+        httpOnly: true,
+        secure: false,
+        sameSite: "lax",
+      });
+      expect(refreshTokenCookieOptions("production")).toMatchObject({
+        httpOnly: true,
+        secure: true,
+        sameSite: "lax",
+        path: "/api/auth/refresh",
+      });
+    });
+
+    it("should compare tokens in constant time with safeEqual", () => {
+      expect(safeEqual("abcd", "abcd")).toBe(true);
+      expect(safeEqual("abcd", "abce")).toBe(false);
+      expect(safeEqual("abcd", "abc")).toBe(false);
+    });
+
+    it("should accept common special chars including # and - and reject spaces", () => {
+      expect(validatePasswordStrength("Test123!@#")).toBe(true);
+      expect(validatePasswordStrength("My-Pass_2026")).toBe(true);
+      expect(validatePasswordStrength("Weak pass1!")).toBe(false);
+      expect(validatePasswordStrength("PASSWORD!!!")).toBe(false);
     });
   });
 });

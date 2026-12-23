@@ -1,177 +1,227 @@
-'use client';
+'use client'
 
-import { useState, useRef, useEffect } from 'react';
-import Link from 'next/link';
-import { useNotifications } from '../hooks/use-notifications';
-import { formatDistanceToNow } from 'date-fns';
-
-const BellIcon = ({ className = "w-6 h-6" }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
-  </svg>
-);
-
-const CheckIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-  </svg>
-);
-
-const TrashIcon = ({ className = "w-4 h-4" }: { className?: string }) => (
-  <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-  </svg>
-);
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { formatDistanceToNow } from 'date-fns'
+import { Bell, CheckCheck, Trash2 } from 'lucide-react'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
+import { toast } from '@/components/ui/toaster'
+import { isSafeInternalPath } from '@/lib/security/url'
+import { cn } from '@/lib/utils/cn'
+import { useNotifications } from '../hooks/use-notifications'
+import { getNotificationVisualMeta } from './notification-meta'
 
 export default function NotificationBell() {
-  const [isOpen, setIsOpen] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
-  const { notifications, unreadCount, markAsRead, markAllAsRead, deleteNotification } = useNotifications();
+  const router = useRouter()
+  const {
+    notifications,
+    unreadCount,
+    isLoading,
+    markAsRead,
+    markAllAsRead,
+    deleteNotification,
+  } = useNotifications(false, { enableSocket: false })
 
-  // Close dropdown when clicking outside
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
+  const recent = notifications.slice(0, 8)
+
+  const handleOpen = async (id: string, isRead: boolean, actionUrl?: string | null) => {
+    try {
+      if (!isRead) {
+        await markAsRead([id])
       }
+      if (actionUrl && isSafeInternalPath(actionUrl)) {
+        router.push(actionUrl)
+      }
+    } catch {
+      toast.error('Could not update notification')
     }
+  }
 
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  const handleNotificationClick = async (notificationId: string, actionUrl?: string) => {
-    await markAsRead([notificationId]);
-    if (actionUrl) {
-      window.location.href = actionUrl;
+  const handleMarkAll = async () => {
+    try {
+      await markAllAsRead()
+      toast.success('All notifications marked as read')
+    } catch {
+      toast.error('Failed to mark notifications as read')
     }
-    setIsOpen(false);
-  };
+  }
 
-  const handleMarkAllRead = async () => {
-    await markAllAsRead();
-  };
-
-  const handleDelete = async (e: React.MouseEvent, notificationId: string) => {
-    e.stopPropagation();
-    await deleteNotification(notificationId);
-  };
-
-  const getNotificationIcon = (type: string) => {
-    switch (type) {
-      case 'meeting_invitation':
-      case 'meeting_reminder':
-        return '📅';
-      case 'workspace_invitation':
-        return '👥';
-      case 'message_mention':
-        return '💬';
-      default:
-        return '🔔';
+  const handleDelete = async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation()
+    try {
+      await deleteNotification(id)
+    } catch {
+      toast.error('Could not delete notification')
     }
-  };
+  }
 
   return (
-    <div className="relative" ref={dropdownRef}>
-      {/* Bell Icon Button */}
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        className="relative p-2 text-gray-600 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors"
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={
+            unreadCount > 0
+              ? `Notifications (${unreadCount} unread)`
+              : 'Notifications'
+          }
+          className="relative text-ink-secondary hover:text-ink-primary"
+        >
+          <Bell className="size-[18px]" aria-hidden="true" />
+          {unreadCount > 0 ? (
+            <span
+              aria-hidden="true"
+              className="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-danger px-1 text-[10px] font-semibold text-white ring-2 ring-surface tabular-nums"
+            >
+              {unreadCount > 99 ? '99+' : unreadCount}
+            </span>
+          ) : null}
+        </Button>
+      </DropdownMenuTrigger>
+
+      <DropdownMenuContent
+        align="end"
+        sideOffset={8}
+        className="w-[340px] max-w-[calc(100vw-1.5rem)] p-0 overflow-hidden"
       >
-        <BellIcon />
-        {unreadCount > 0 && (
-          <span className="absolute top-1 right-1 flex items-center justify-center w-5 h-5 text-xs font-bold text-white bg-red-500 rounded-full">
-            {unreadCount > 9 ? '9+' : unreadCount}
-          </span>
-        )}
-      </button>
-
-      {/* Dropdown */}
-      {isOpen && (
-        <div className="absolute right-0 mt-2 w-96 bg-white rounded-lg shadow-xl border border-gray-200 z-50">
-          {/* Header */}
-          <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200">
-            <h3 className="text-lg font-semibold text-gray-900">Notifications</h3>
-            {unreadCount > 0 && (
-              <button
-                onClick={handleMarkAllRead}
-                className="text-sm text-blue-600 hover:text-blue-700 font-medium"
-              >
-                Mark all read
-              </button>
-            )}
+        <div className="flex items-center justify-between border-b border-subtle px-4 py-3">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-ink-primary">
+              Notifications
+            </h3>
+            {unreadCount > 0 ? (
+              <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-semibold text-accent-soft-foreground tabular-nums">
+                {unreadCount} new
+              </span>
+            ) : null}
           </div>
+          {unreadCount > 0 ? (
+            <button
+              type="button"
+              onClick={handleMarkAll}
+              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 rounded"
+            >
+              <CheckCheck className="size-3.5" aria-hidden="true" />
+              Mark all read
+            </button>
+          ) : null}
+        </div>
 
-          {/* Notifications List */}
-          <div className="max-h-96 overflow-y-auto">
-            {notifications.length === 0 ? (
-              <div className="px-4 py-8 text-center text-gray-500">
-                <BellIcon className="w-12 h-12 mx-auto mb-2 text-gray-400" />
-                <p className="text-sm">No notifications yet</p>
-              </div>
-            ) : (
-              <div className="divide-y divide-gray-100">
-                {notifications.map((notification) => (
-                  <div
-                    key={notification.id}
-                    onClick={() => handleNotificationClick(notification.id, notification.actionUrl)}
-                    className={`px-4 py-3 hover:bg-gray-50 cursor-pointer transition-colors ${
-                      !notification.isRead ? 'bg-blue-50' : ''
-                    }`}
-                  >
-                    <div className="flex items-start space-x-3">
-                      {/* Icon */}
-                      <div className="flex-shrink-0 text-2xl">
-                        {getNotificationIcon(notification.type)}
-                      </div>
-
-                      {/* Content */}
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium text-gray-900 truncate">
-                          {notification.title}
-                        </p>
-                        <p className="text-sm text-gray-600 line-clamp-2">
-                          {notification.message}
-                        </p>
-                        <p className="text-xs text-gray-500 mt-1">
-                          {formatDistanceToNow(new Date(notification.createdAt), { addSuffix: true })}
-                        </p>
-                      </div>
-
-                      {/* Actions */}
-                      <div className="flex-shrink-0 flex items-center space-x-1">
-                        {!notification.isRead && (
-                          <div className="w-2 h-2 bg-blue-600 rounded-full"></div>
-                        )}
-                        <button
-                          onClick={(e) => handleDelete(e, notification.id)}
-                          className="p-1 text-gray-400 hover:text-red-600 rounded transition-colors"
-                          title="Delete"
-                        >
-                          <TrashIcon />
-                        </button>
-                      </div>
-                    </div>
+        <div className="max-h-[380px] overflow-y-auto scrollbar-thin">
+          {isLoading ? (
+            <div className="flex flex-col gap-3 p-4">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="flex items-start gap-3">
+                  <Skeleton className="size-8 shrink-0 rounded-lg" />
+                  <div className="flex flex-1 flex-col gap-1.5">
+                    <Skeleton className="h-3.5 w-2/3" />
+                    <Skeleton className="h-3 w-full" />
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Footer */}
-          {notifications.length > 0 && (
-            <div className="px-4 py-3 border-t border-gray-200 bg-gray-50">
-              <Link
-                href="/notifications"
-                className="block text-center text-sm text-blue-600 hover:text-blue-700 font-medium"
-                onClick={() => setIsOpen(false)}
-              >
-                View all notifications
-              </Link>
+                </div>
+              ))}
             </div>
+          ) : recent.length === 0 ? (
+            <div className="flex flex-col items-center justify-center px-4 py-10 text-center">
+              <span className="inline-flex size-11 items-center justify-center rounded-xl border border-subtle bg-surface-muted text-ink-muted">
+                <Bell className="size-5" aria-hidden="true" />
+              </span>
+              <p className="mt-3 text-sm font-medium text-ink-primary">
+                You&apos;re all caught up
+              </p>
+              <p className="mt-1 text-xs text-ink-muted">
+                Invitations, reminders, and security alerts appear here.
+              </p>
+            </div>
+          ) : (
+            <ul className="divide-y divide-subtle">
+              {recent.map((n) => {
+                const { icon: Icon, toneClass } = getNotificationVisualMeta(n.type)
+                return (
+                  <li key={n.id}>
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleOpen(n.id, n.isRead, n.actionUrl)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          handleOpen(n.id, n.isRead, n.actionUrl)
+                        }
+                      }}
+                      className={cn(
+                        'group flex items-start gap-3 px-4 py-3 text-left transition-colors cursor-pointer',
+                        'hover:bg-surface-muted focus-visible:outline-none focus-visible:bg-surface-muted',
+                        !n.isRead && 'bg-accent-soft/45'
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-lg border',
+                          toneClass
+                        )}
+                      >
+                        <Icon className="size-4" aria-hidden="true" />
+                      </span>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <p
+                            className={cn(
+                              'truncate text-xs text-ink-primary',
+                              !n.isRead ? 'font-semibold' : 'font-medium'
+                            )}
+                          >
+                            {n.title}
+                          </p>
+                          {!n.isRead ? (
+                            <span
+                              aria-label="Unread"
+                              className="mt-1 size-2 shrink-0 rounded-full bg-primary"
+                            />
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-ink-secondary">
+                          {n.message}
+                        </p>
+                        <p className="mt-1 text-[11px] text-ink-muted">
+                          {formatDistanceToNow(new Date(n.createdAt), {
+                            addSuffix: true,
+                          })}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => handleDelete(e, n.id)}
+                        aria-label={`Delete notification: ${n.title}`}
+                        className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md text-ink-muted opacity-0 transition-all hover:bg-danger-soft hover:text-danger group-hover:opacity-100 focus-visible:opacity-100"
+                      >
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
           )}
         </div>
-      )}
-    </div>
-  );
+
+        <div className="border-t border-subtle bg-surface-muted/50 px-4 py-2.5 text-center">
+          <Link
+            href="/notifications"
+            className="text-xs font-semibold text-primary hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          >
+            View all notifications
+          </Link>
+        </div>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 }

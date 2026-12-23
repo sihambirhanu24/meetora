@@ -1,7 +1,8 @@
-import { IsArray, IsString } from "class-validator";
+import { ArrayMaxSize, IsArray, IsUUID } from "class-validator";
 
 export class MarkReadDto {
   @IsArray()
-  @IsString({ each: true })
+  @ArrayMaxSize(100)
+  @IsUUID("4", { each: true })
   notificationIds: string[];
 }

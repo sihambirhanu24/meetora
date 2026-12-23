@@ -1,7 +1,16 @@
-import { IsString, IsOptional, IsUUID, IsIn, MaxLength } from "class-validator";
+import {
+  IsString,
+  IsOptional,
+  IsUUID,
+  IsIn,
+  IsObject,
+  MaxLength,
+  MinLength,
+} from "class-validator";
 
 export class SendMessageDto {
   @IsString()
+  @MinLength(1)
   @MaxLength(10000)
   content: string;
 
@@ -15,5 +24,11 @@ export class SendMessageDto {
   parentMessageId?: string;
 
   @IsOptional()
-  metadata?: any; // For attachments, mentions, etc.
+  @IsObject()
+  metadata?: Record<string, any>;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  clientTempId?: string;
 }

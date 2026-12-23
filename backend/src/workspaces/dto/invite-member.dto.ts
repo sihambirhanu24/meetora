@@ -1,9 +1,20 @@
-import { IsEmail, IsString, IsIn, IsNotEmpty } from "class-validator";
+import {
+  IsEmail,
+  IsString,
+  IsIn,
+  IsOptional,
+  IsUUID,
+  ValidateIf,
+} from "class-validator";
 
 export class InviteMemberDto {
+  @ValidateIf((o) => !o.userId)
   @IsEmail()
-  @IsNotEmpty()
-  email: string;
+  email?: string;
+
+  @IsOptional()
+  @IsUUID()
+  userId?: string;
 
   @IsString()
   @IsIn(["admin", "member", "guest"])

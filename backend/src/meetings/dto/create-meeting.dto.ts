@@ -5,15 +5,20 @@ import {
   IsOptional,
   IsEnum,
   IsArray,
+  IsEmail,
+  ArrayMaxSize,
+  MaxLength,
 } from "class-validator";
 
 export class CreateMeetingDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(120)
   title: string;
 
   @IsString()
   @IsOptional()
+  @MaxLength(2000)
   description?: string;
 
   @IsDateString()
@@ -26,10 +31,12 @@ export class CreateMeetingDto {
 
   @IsString()
   @IsOptional()
+  @MaxLength(64)
   timezone?: string;
 
   @IsString()
   @IsOptional()
+  @MaxLength(500)
   meetingLink?: string;
 
   @IsEnum(["scheduled", "instant", "recurring"])
@@ -37,7 +44,8 @@ export class CreateMeetingDto {
   meetingType?: string;
 
   @IsArray()
-  @IsString({ each: true })
+  @ArrayMaxSize(50)
+  @IsEmail({}, { each: true })
   @IsOptional()
   participantEmails?: string[];
 }

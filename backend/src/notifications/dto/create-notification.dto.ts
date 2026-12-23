@@ -8,6 +8,7 @@ export enum NotificationType {
   WORKSPACE_INVITATION = "workspace_invitation",
   WORKSPACE_MEMBER_JOINED = "workspace_member_joined",
   MESSAGE_MENTION = "message_mention",
+  SECURITY_ALERT = "security_alert",
   GENERAL = "general",
 }
 

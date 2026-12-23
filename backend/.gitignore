@@ -39,5 +39,8 @@ lerna-debug.log*
 .env.local
 .env.*.local
 
+# Local attachment storage (never commit user uploads)
+/storage/
+
 # Prisma
 prisma/migrations/*_migration.sql

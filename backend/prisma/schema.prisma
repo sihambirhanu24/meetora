@@ -10,11 +10,19 @@ datasource db {
   shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
 }
 
+// Account Status Enum - type-safe account states
+enum AccountStatus {
+  ACTIVE      // Normal active account
+  UNVERIFIED  // Registered but email not verified
+  DISABLED    // Account disabled by user/admin
+  SUSPENDED   // Temporarily suspended for security/policy
+}
+
 model User {
   id           String @id @default(uuid())
 
-  email        String @unique
-  passwordHash String
+  email        String  @unique
+  passwordHash String? // Nullable for Google-only sign-ups (D8)
 
   firstName    String
   lastName     String
@@ -22,20 +30,29 @@ model User {
   jobTitle     String?
   bio          String?
 
+  // Explicit Google OAuth identity (D8)
+  googleId       String?   @unique
+  googleEmail    String?
+  googleLinkedAt DateTime?
+
   emailVerified              Boolean   @default(false)
   emailVerificationToken     String?
   emailVerificationExpiresAt DateTime?
 
   passwordResetToken     String?
   passwordResetExpiresAt DateTime?
+  passwordChangedAt      DateTime?
 
-  accountStatus String @default("active") // active, suspended, deleted
+  lockedUntil DateTime?
+
+  accountStatus AccountStatus @default(UNVERIFIED)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   // Meeting relations
   hostedMeetings      Meeting[]            @relation("MeetingHost")
+  hostedRecordings    Recording[]          @relation("RecordingHost")
   meetingParticipants MeetingParticipant[]
   meetingMessages     MeetingMessage[]
   meetingReactions    MeetingReaction[]
@@ -50,9 +67,12 @@ model User {
   createdConversations     Conversation[]            @relation("ConversationCreator")
   conversationParticipants ConversationParticipant[]
   messages                 Message[]
+  messageReactions         MessageReaction[]         @relation("UserMessageReactions")
+  pinnedMessages           PinnedMessage[]           @relation("UserPinnedMessages")
 
   // Notifications
-  notifications Notification[] @relation("UserNotifications")
+  notifications           Notification[]          @relation("UserNotifications")
+  notificationPreferences NotificationPreference?
 
   // Refresh tokens for session management
   refreshTokens RefreshToken[]
@@ -96,7 +116,6 @@ model RefreshToken {
   updatedAt DateTime @updatedAt
 
   @@index([userId])
-  @@index([tokenHash])
   @@index([family])
   @@index([expiresAt])
   @@index([isRevoked])
@@ -166,18 +185,28 @@ model Recording {
   title       String
   description String?
 
-  // Recording metadata (no actual storage - infrastructure not implemented)
-  duration    Int?     // Duration in seconds
-  fileSize    BigInt?  // File size in bytes
-  format      String?  // e.g., "mp4", "webm"
-  recordedAt  DateTime @default(now())
+  // Recording metadata & LiveKit Egress / S3-compatible object storage
+  duration      Int?      // Duration in seconds
+  fileSize      BigInt?   // File size in bytes
+  format        String?   // e.g., "mp4", "webm"
+  recordedAt    DateTime  @default(now())
+  egressId      String?   @unique // LiveKit Egress job identifier
+  storageBucket String?   // Server-side bucket name (never exposed directly)
+  storageKey    String?   // Server-side object key (never exposed directly)
+  errorMessage  String?   // Sanitized failure reason if Egress failed
+  startedAt     DateTime?
+  endedAt       DateTime?
+  expiresAt     DateTime? // 30d retention for available, 7d cleanup for failed
+  deletedAt     DateTime?
 
   // Status tracking
-  status String @default("processing") // processing, available, failed, deleted
+  status String @default("processing") // starting, recording, processing, available, failed, deleted
 
   // Access control
   hostId       String
+  host         User       @relation("RecordingHost", fields: [hostId], references: [id], onDelete: Cascade)
   workspaceId  String? // Optional workspace association
+  workspace    Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   isPublic     Boolean @default(false) // Whether recording is publicly accessible
   shareToken   String? @unique // Optional share token for external access
 
@@ -193,6 +222,7 @@ model Recording {
   @@index([workspaceId])
   @@index([status])
   @@index([recordedAt])
+  @@index([expiresAt])
   @@map("recordings")
 }
 
@@ -238,14 +268,15 @@ model Workspace {
   ownerId String
   owner   User   @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
 
-  members     WorkspaceMember[]
-  invitations WorkspaceInvitation[]
+  members       WorkspaceMember[]
+  invitations   WorkspaceInvitation[]
+  recordings    Recording[]
+  conversations Conversation[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([ownerId])
-  @@index([slug])
   @@map("workspaces")
 }
 
@@ -299,7 +330,6 @@ model WorkspaceInvitation {
   @@index([inviteeId])
   @@index([email])
   @@index([status])
-  @@index([token])
   @@map("workspace_invitations")
 }
 
@@ -310,6 +340,7 @@ model Conversation {
 
   // For channels
   workspaceId String?
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   name        String? // Channel name (only for channels)
   description String? // Channel description
   isPrivate   Boolean @default(false) // Whether channel is private
@@ -319,6 +350,7 @@ model Conversation {
 
   participants ConversationParticipant[]
   messages     Message[]
+  pins         PinnedMessage[]
 
   lastMessageAt DateTime?
 
@@ -391,11 +423,83 @@ model Message {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  reactions   MessageReaction[]
+  pins        PinnedMessage[]
+  attachments MessageAttachment[]
+
   @@index([conversationId])
   @@index([senderId])
   @@index([parentMessageId])
   @@index([createdAt])
   @@map("messages")
+}
+
+// ==================== PHASE 2: MESSAGE REACTIONS ====================
+model MessageReaction {
+  id String @id @default(uuid())
+
+  messageId String
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation("UserMessageReactions", fields: [userId], references: [id], onDelete: Cascade)
+
+  emoji String // Emoji unicode or alias (e.g., "👍", ":thumbsup:")
+
+  createdAt DateTime @default(now())
+
+  @@unique([messageId, userId, emoji])
+  @@index([messageId])
+  @@index([userId])
+  @@map("message_reactions")
+}
+
+// ==================== PHASE 7: PINNED MESSAGES ====================
+model PinnedMessage {
+  id String @id @default(uuid())
+
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  messageId String
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  pinnedById String
+  pinnedBy   User   @relation("UserPinnedMessages", fields: [pinnedById], references: [id], onDelete: Cascade)
+
+  pinnedAt DateTime @default(now())
+
+  @@unique([conversationId, messageId])
+  @@index([conversationId])
+  @@index([messageId])
+  @@map("pinned_messages")
+}
+
+// ==================== PHASE 4: MESSAGE ATTACHMENTS ====================
+model MessageAttachment {
+  id String @id @default(uuid())
+
+  messageId String  @map("message_id")
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade, map: "fk_message_attachments_message")
+
+  storageKey String @map("storage_key") @db.VarChar(500) // Internal storage identifier (never exposed directly)
+  fileName   String @map("file_name") @db.VarChar(255) // Original sanitized filename
+  fileSize   Int    @map("file_size") // Size in bytes
+  mimeType   String @map("mime_type") @db.VarChar(100) // Validated MIME type
+  kind       String @db.VarChar(20) // image, video, audio, document
+
+  // Optional metadata for media files
+  width        Int?    // For images/videos
+  height       Int?    // For images/videos
+  duration     Int?    // For videos/audio (in seconds)
+  thumbnailKey String? @map("thumbnail_key") @db.VarChar(500) // Optional thumbnail storage key for videos
+
+  uploadedAt DateTime @default(now()) @map("uploaded_at")
+
+  @@index([messageId], map: "idx_message_attachments_message_id")
+  @@index([kind], map: "idx_message_attachments_kind")
+  @@index([uploadedAt(sort: Desc)], map: "idx_message_attachments_uploaded_at")
+  @@map("message_attachments")
 }
 
 model Notification {
@@ -431,6 +535,33 @@ model Notification {
   @@index([createdAt])
   @@index([type])
   @@map("notifications")
+}
+
+// Notification Preferences Model — per-user persisted notification settings
+model NotificationPreference {
+  id String @id @default(uuid())
+
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Category toggles
+  meetingInvitations   Boolean @default(true)
+  meetingReminders     Boolean @default(true)
+  meetingUpdates       Boolean @default(true)
+  workspaceInvitations Boolean @default(true)
+  memberActivity       Boolean @default(true)
+  // Always enforced true server-side for account protection
+  securityAlerts       Boolean @default(true)
+
+  // Delivery channels & reminder timing
+  inAppEnabled          Boolean @default(true)
+  emailEnabled          Boolean @default(true)
+  reminderMinutesBefore Int     @default(15)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("notification_preferences")
 }
 
 model MeetingMessage {

@@ -5,14 +5,17 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useChangePassword } from '@/features/auth/hooks/use-auth';
+import { PASSWORD_REQUIREMENTS } from '@/lib/validation/password';
 
 const passwordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required'),
   newPassword: z.string()
-    .min(8, 'Password must be at least 8 characters')
+    .min(PASSWORD_REQUIREMENTS.minLength, `Password must be at least ${PASSWORD_REQUIREMENTS.minLength} characters`)
+    .max(PASSWORD_REQUIREMENTS.maxLength, `Password must not exceed ${PASSWORD_REQUIREMENTS.maxLength} characters`)
     .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
     .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
-    .regex(/[0-9]/, 'Password must contain at least one number'),
+    .regex(/[0-9]/, 'Password must contain at least one number')
+    .regex(/[@$!%*?&]/, 'Password must contain at least one special character (@$!%*?&)'),
   confirmPassword: z.string().min(1, 'Please confirm your password'),
 }).refine((data) => data.newPassword === data.confirmPassword, {
   message: "Passwords don't match",
@@ -159,7 +162,7 @@ export function PasswordSettings() {
               <p className="mt-1 text-xs text-red-600">{errors.newPassword.message}</p>
             )}
             <p className="mt-1.5 text-xs text-[#64748B]">
-              Must be at least 8 characters with uppercase, lowercase, and numbers
+              Must be at least 8 characters with uppercase, lowercase, number, and special character (@$!%*?&)
             </p>
           </div>
 
@@ -219,6 +222,12 @@ export function PasswordSettings() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
                 Contains at least one number
+              </li>
+              <li className="flex items-center">
+                <svg className="w-4 h-4 mr-2 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                Contains at least one special character (@$!%*?&)
               </li>
             </ul>
           </div>

@@ -11,8 +11,12 @@ import {
   Res,
   Req,
   UnauthorizedException,
+  ConflictException,
+  ParseUUIDPipe,
+  Logger,
 } from "@nestjs/common";
 import { Response, Request } from "express";
+import { ConfigService } from "@nestjs/config";
 import { Throttle } from "@nestjs/throttler";
 import { AuthService } from "./auth.service";
 import { RegisterDto } from "./dto/register.dto";
@@ -21,30 +25,133 @@ import { ForgotPasswordDto } from "./dto/forgot-password.dto";
 import { ResetPasswordDto } from "./dto/reset-password.dto";
 import { ChangePasswordDto } from "./dto/change-password.dto";
 import { VerifyEmailDto } from "./dto/verify-email.dto";
+import { ResendVerificationDto } from "./dto/resend-verification.dto";
+import { ReauthPasswordDto } from "./dto/reauth-password.dto";
 import { JwtAuthGuard } from "./guards/jwt-auth.guard";
 import { GoogleAuthGuard } from "./guards/google-auth.guard";
 import { CurrentUser } from "./decorators/current-user.decorator";
+import {
+  ACCESS_TOKEN_COOKIE,
+  REFRESH_TOKEN_COOKIE,
+  CSRF_TOKEN_COOKIE,
+  OAUTH_STATE_COOKIE,
+  OAUTH_LINK_INTENT_COOKIE,
+  OAUTH_LINK_MAX_AGE_MS,
+  OAUTH_COOKIE_PATH,
+  accessTokenCookieOptions,
+  refreshTokenCookieOptions,
+  csrfTokenCookieOptions,
+  clearAccessTokenCookieOptions,
+  clearRefreshTokenCookieOptions,
+  clearCsrfTokenCookieOptions,
+  oauthStateCookieOptions,
+} from "./utils/cookie.util";
+import { generateOpaqueToken, hashToken, safeEqual } from "./utils/token.util";
 
 @Controller("auth")
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  private readonly logger = new Logger(AuthController.name);
+
+  constructor(
+    private readonly authService: AuthService,
+    private readonly configService: ConfigService,
+  ) {}
+
+  private getFrontendUrl(): string {
+    return this.configService.get<string>(
+      "FRONTEND_URL",
+      "http://localhost:3002",
+    );
+  }
+
+  private getNodeEnv(): string {
+    return this.configService.get<string>("NODE_ENV", "development");
+  }
+
+  private clearOAuthCookies(response: Response): void {
+    const env = this.getNodeEnv();
+    response.clearCookie(OAUTH_STATE_COOKIE, {
+      httpOnly: true,
+      secure: env === "production",
+      sameSite: "lax",
+      path: OAUTH_COOKIE_PATH,
+    });
+    response.clearCookie(OAUTH_LINK_INTENT_COOKIE, {
+      httpOnly: true,
+      secure: env === "production",
+      sameSite: "lax",
+      path: OAUTH_COOKIE_PATH,
+    });
+  }
+
+  private issueCsrfToken(response: Response): string {
+    const csrfToken = generateOpaqueToken(32);
+    response.cookie(
+      CSRF_TOKEN_COOKIE,
+      csrfToken,
+      csrfTokenCookieOptions(this.getNodeEnv()),
+    );
+    return csrfToken;
+  }
+
+  // ==================== CSRF TOKEN ====================
+
+  @Get("csrf")
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  getCsrfToken(@Res({ passthrough: true }) response: Response) {
+    const csrfToken = this.issueCsrfToken(response);
+    return { csrfToken };
+  }
+
+  // ==================== GOOGLE OAUTH & EXPLICIT LINKING (D8) ====================
 
   @Get("google")
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @UseGuards(GoogleAuthGuard)
   async googleAuth() {
-    // Initiates Google OAuth flow
+    // GoogleAuthGuard sets CSRF oauth_state cookie and redirects to Google
   }
 
   @Get("google/callback")
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
   @UseGuards(GoogleAuthGuard)
   async googleAuthCallback(
-    @Req() req: any,
+    @Req() req: Request & { user?: any; cookies?: Record<string, string> },
     @Res({ passthrough: true }) response: Response,
   ) {
+    const frontendUrl = this.getFrontendUrl();
+    const env = this.getNodeEnv();
+
+    const queryState =
+      typeof req.query?.state === "string" ? req.query.state : "";
+    const storedStateHash = req.cookies?.[OAUTH_STATE_COOKIE] ?? "";
+    const linkIntent = req.cookies?.[OAUTH_LINK_INTENT_COOKIE] ?? "";
+
+    // Always clear one-time OAuth cookies immediately
+    this.clearOAuthCookies(response);
+
+    if (
+      !queryState ||
+      !storedStateHash ||
+      !safeEqual(hashToken(queryState), storedStateHash)
+    ) {
+      return response.redirect(
+        `${frontendUrl}/auth/sign-in?error=oauth_state_invalid`,
+      );
+    }
+
     try {
-      // Extract device info and IP
+      // Explicit account-linking flow (D8)
+      if (linkIntent) {
+        await this.authService.completeGoogleLink(linkIntent, req.user);
+        return response.redirect(
+          `${frontendUrl}/settings?tab=security&google=linked`,
+        );
+      }
+
+      // Normal sign-in / new Google account registration flow
       const deviceInfo = req.headers["user-agent"] || "Unknown device";
-      const ipAddress = req.ip || req.connection.remoteAddress;
+      const ipAddress = req.ip;
 
       const result = await this.authService.googleLogin(
         req.user,
@@ -52,120 +159,163 @@ export class AuthController {
         ipAddress,
       );
 
-      // Determine environment
-      const isProduction = process.env.NODE_ENV === "production";
-      const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3002";
-
-      // Set access token in HTTP-only cookie
-      response.cookie("access_token", result.accessToken, {
-        httpOnly: true,
-        secure: isProduction,
-        sameSite: isProduction ? "none" : "lax",
-        maxAge: 15 * 60 * 1000, // 15 minutes
-      });
-
-      // Set refresh token in HTTP-only cookie
-      response.cookie("refresh_token", result.refreshToken, {
-        httpOnly: true,
-        secure: isProduction,
-        sameSite: isProduction ? "none" : "lax",
-        maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
-        path: "/api/auth/refresh", // Only sent to refresh endpoint
-      });
-
-      // Redirect to frontend dashboard
-      response.redirect(`${frontendUrl}/dashboard?google_login=success`);
-    } catch (error) {
-      const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3002";
-      // Redirect to login with error
-      response.redirect(
-        `${frontendUrl}/auth/sign-in?error=${encodeURIComponent(error.message || "Authentication failed")}`,
+      response.cookie(
+        ACCESS_TOKEN_COOKIE,
+        result.accessToken,
+        accessTokenCookieOptions(env),
       );
+      response.cookie(
+        REFRESH_TOKEN_COOKIE,
+        result.refreshToken,
+        refreshTokenCookieOptions(env),
+      );
+      this.issueCsrfToken(response);
+
+      return response.redirect(`${frontendUrl}/dashboard?google_login=success`);
+    } catch (error: any) {
+      let safeCode = "oauth_failed";
+      if (error instanceof ConflictException) {
+        safeCode =
+          error.message === "google_already_linked"
+            ? "google_already_linked"
+            : "account_exists_link_required";
+      } else if (error instanceof UnauthorizedException) {
+        const allowed = new Set([
+          "account_inactive",
+          "google_email_unverified",
+          "oauth_link_expired",
+          "oauth_link_invalid",
+        ]);
+        if (allowed.has(error.message)) {
+          safeCode = error.message;
+        }
+      } else {
+        // Log only error class/code — never tokens, emails, or full query strings
+        const reason = error?.code || error?.name || "UnknownError";
+        this.logger.error(`Google OAuth callback failed (${reason})`);
+      }
+
+      if (linkIntent) {
+        return response.redirect(
+          `${frontendUrl}/settings?tab=security&error=${safeCode}`,
+        );
+      }
+      return response.redirect(`${frontendUrl}/auth/sign-in?error=${safeCode}`);
     }
   }
 
+  @Post("google/link/prepare")
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async prepareGoogleLink(
+    @CurrentUser() user: any,
+    @Body() dto: ReauthPasswordDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const { intentToken } = await this.authService.prepareGoogleLink(
+      user.id,
+      dto.currentPassword,
+    );
+
+    response.cookie(
+      OAUTH_LINK_INTENT_COOKIE,
+      intentToken,
+      oauthStateCookieOptions(this.getNodeEnv(), OAUTH_LINK_MAX_AGE_MS),
+    );
+
+    return {
+      redirectUrl: "/api/auth/google",
+    };
+  }
+
+  @Delete("google/link")
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async unlinkGoogle(
+    @CurrentUser() user: any,
+    @Body() dto: ReauthPasswordDto,
+  ) {
+    return this.authService.unlinkGoogleAccount(user.id, dto.currentPassword);
+  }
+
+  // ==================== REGISTRATION & LOGIN ====================
+
   @Post("register")
-  @Throttle({ default: { limit: 5, ttl: 60000 } }) // 5 requests per minute
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   @HttpCode(HttpStatus.CREATED)
   async register(@Body() registerDto: RegisterDto) {
     return this.authService.register(registerDto);
   }
 
   @Post("login")
-  @Throttle({ default: { limit: 10, ttl: 60000 } }) // 10 requests per minute
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async login(
     @Body() loginDto: LoginDto,
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
-    // Extract device info and IP
     const deviceInfo = request.headers["user-agent"] || "Unknown device";
-    const ipAddress = request.ip || (request as any).connection?.remoteAddress;
+    const ipAddress = request.ip;
+    const env = this.getNodeEnv();
 
     const result = await this.authService.login(loginDto, deviceInfo, ipAddress);
 
-    // Determine environment
-    const isProduction = process.env.NODE_ENV === "production";
-
-    // Set access token in HTTP-only cookie (short-lived)
-    response.cookie("access_token", result.accessToken, {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      maxAge: 15 * 60 * 1000, // 15 minutes
-    });
-
-    // Set refresh token in HTTP-only cookie (long-lived)
-    response.cookie("refresh_token", result.refreshToken, {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
-      path: "/api/auth/refresh", // Only sent to refresh endpoint
-    });
+    response.cookie(
+      ACCESS_TOKEN_COOKIE,
+      result.accessToken,
+      accessTokenCookieOptions(env),
+    );
+    response.cookie(
+      REFRESH_TOKEN_COOKIE,
+      result.refreshToken,
+      refreshTokenCookieOptions(env),
+    );
+    const csrfToken = this.issueCsrfToken(response);
 
     return {
       user: result.user,
+      csrfToken,
       message: "Login successful",
     };
   }
+
+  // ==================== LOGOUT, REFRESH & SESSIONS ====================
 
   @Post("logout")
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   async logout(
-    @Req() request: Request,
+    @CurrentUser() user: any,
+    @Req() request: Request & { cookies?: Record<string, string> },
     @Res({ passthrough: true }) response: Response,
   ) {
-    const isProduction = process.env.NODE_ENV === "production";
-    
-    // Get refresh token from cookie
-    const refreshToken = (request as any).cookies?.refresh_token;
-    
-    // Revoke refresh token if it exists
-    if (refreshToken) {
-      try {
-        await this.authService.revokeRefreshToken(refreshToken, "user", "logout");
-      } catch (error) {
-        // Token might already be revoked or invalid, continue with logout
-      }
+    const env = this.getNodeEnv();
+
+    // Primary revocation via JWT `sid` claim (works even when refresh_token cookie
+    // is scoped to /api/auth/refresh and not sent to /api/auth/logout!)
+    if (user?.sid) {
+      await this.authService.revokeSessionById(user.sid, user.id, "logout");
     }
 
-    // Clear cookies
-    response.clearCookie("access_token", {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-    });
-    
-    response.clearCookie("refresh_token", {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      path: "/api/auth/refresh",
-    });
-    
+    // Secondary fallback if a client also sends refresh_token cookie directly
+    const refreshToken = request.cookies?.[REFRESH_TOKEN_COOKIE];
+    if (refreshToken) {
+      await this.authService.revokeRefreshToken(refreshToken, "user", "logout");
+    }
+
+    response.clearCookie(
+      ACCESS_TOKEN_COOKIE,
+      clearAccessTokenCookieOptions(env),
+    );
+    response.clearCookie(
+      REFRESH_TOKEN_COOKIE,
+      clearRefreshTokenCookieOptions(env),
+    );
+    response.clearCookie(CSRF_TOKEN_COOKIE, clearCsrfTokenCookieOptions(env));
+
     return { message: "Logout successful" };
   }
 
@@ -173,50 +323,55 @@ export class AuthController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async refresh(
-    @Req() request: Request,
+    @Req() request: Request & { cookies?: Record<string, string> },
     @Res({ passthrough: true }) response: Response,
   ) {
-    // Get refresh token from cookie
-    const refreshToken = (request as any).cookies?.refresh_token;
+    const refreshToken = request.cookies?.[REFRESH_TOKEN_COOKIE];
+    const env = this.getNodeEnv();
 
     if (!refreshToken) {
       throw new UnauthorizedException("Refresh token not found");
     }
 
-    // Extract device info and IP
     const deviceInfo = request.headers["user-agent"] || "Unknown device";
-    const ipAddress = request.ip || (request as any).connection?.remoteAddress;
+    const ipAddress = request.ip;
 
-    // Rotate the refresh token
-    const result = await this.authService.rotateRefreshToken(
-      refreshToken,
-      deviceInfo,
-      ipAddress,
-    );
+    try {
+      const result = await this.authService.rotateRefreshToken(
+        refreshToken,
+        deviceInfo,
+        ipAddress,
+      );
 
-    const isProduction = process.env.NODE_ENV === "production";
+      response.cookie(
+        ACCESS_TOKEN_COOKIE,
+        result.accessToken,
+        accessTokenCookieOptions(env),
+      );
+      response.cookie(
+        REFRESH_TOKEN_COOKIE,
+        result.refreshToken,
+        refreshTokenCookieOptions(env),
+      );
+      const csrfToken = this.issueCsrfToken(response);
 
-    // Set new access token
-    response.cookie("access_token", result.accessToken, {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      maxAge: 15 * 60 * 1000, // 15 minutes
-    });
-
-    // Set new refresh token
-    response.cookie("refresh_token", result.refreshToken, {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
-      path: "/api/auth/refresh",
-    });
-
-    return {
-      user: result.user,
-      message: "Token refreshed successfully",
-    };
+      return {
+        user: result.user,
+        csrfToken,
+        message: "Token refreshed successfully",
+      };
+    } catch (error) {
+      response.clearCookie(
+        ACCESS_TOKEN_COOKIE,
+        clearAccessTokenCookieOptions(env),
+      );
+      response.clearCookie(
+        REFRESH_TOKEN_COOKIE,
+        clearRefreshTokenCookieOptions(env),
+      );
+      response.clearCookie(CSRF_TOKEN_COOKIE, clearCsrfTokenCookieOptions(env));
+      throw error;
+    }
   }
 
   @Post("logout-all")
@@ -226,28 +381,22 @@ export class AuthController {
     @CurrentUser() user: any,
     @Res({ passthrough: true }) response: Response,
   ) {
-    // Revoke all refresh tokens for this user
     const count = await this.authService.revokeAllUserTokens(
       user.id,
       "user",
       "logout_all",
     );
+    const env = this.getNodeEnv();
 
-    const isProduction = process.env.NODE_ENV === "production";
-
-    // Clear cookies
-    response.clearCookie("access_token", {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-    });
-    
-    response.clearCookie("refresh_token", {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      path: "/api/auth/refresh",
-    });
+    response.clearCookie(
+      ACCESS_TOKEN_COOKIE,
+      clearAccessTokenCookieOptions(env),
+    );
+    response.clearCookie(
+      REFRESH_TOKEN_COOKIE,
+      clearRefreshTokenCookieOptions(env),
+    );
+    response.clearCookie(CSRF_TOKEN_COOKIE, clearCsrfTokenCookieOptions(env));
 
     return {
       message: `Logged out from ${count} session(s)`,
@@ -258,7 +407,7 @@ export class AuthController {
   @Get("sessions")
   @UseGuards(JwtAuthGuard)
   async getSessions(@CurrentUser() user: any) {
-    return this.authService.getUserSessions(user.id);
+    return this.authService.getUserSessions(user.id, user.sid);
   }
 
   @Delete("sessions/:sessionId")
@@ -266,7 +415,7 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   async revokeSession(
     @CurrentUser() user: any,
-    @Param("sessionId") sessionId: string,
+    @Param("sessionId", new ParseUUIDPipe({ version: "4" })) sessionId: string,
   ) {
     await this.authService.revokeSession(sessionId, user.id);
     return { message: "Session revoked successfully" };
@@ -275,8 +424,12 @@ export class AuthController {
   @Get("me")
   @UseGuards(JwtAuthGuard)
   async getCurrentUser(@CurrentUser() user: any) {
-    return user;
+    // Strip internal session ID from public profile payload
+    const { sid, ...publicUser } = user;
+    return publicUser;
   }
+
+  // ==================== VERIFICATION & PASSWORD MANAGEMENT ====================
 
   @Post("verify-email")
   @Throttle({ default: { limit: 10, ttl: 60000 } })
@@ -285,8 +438,15 @@ export class AuthController {
     return this.authService.verifyEmail(verifyEmailDto.token);
   }
 
+  @Post("resend-verification")
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async resendVerification(@Body() dto: ResendVerificationDto) {
+    return this.authService.resendVerificationEmail(dto.email);
+  }
+
   @Post("forgot-password")
-  @Throttle({ default: { limit: 3, ttl: 60000 } }) // 3 requests per minute
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async forgotPassword(@Body() forgotPasswordDto: ForgotPasswordDto) {
     return this.authService.forgotPassword(forgotPasswordDto);
@@ -308,30 +468,27 @@ export class AuthController {
     @Body() changePasswordDto: ChangePasswordDto,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const result = await this.authService.changePassword(user.id, changePasswordDto);
+    const result = await this.authService.changePassword(
+      user.id,
+      changePasswordDto,
+    );
 
-    // Revoke all refresh tokens for security (user must re-login everywhere)
     await this.authService.revokeAllUserTokens(
       user.id,
       "user",
       "password_change",
     );
 
-    const isProduction = process.env.NODE_ENV === "production";
-
-    // Clear current session cookies
-    response.clearCookie("access_token", {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-    });
-    
-    response.clearCookie("refresh_token", {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? "none" : "lax",
-      path: "/api/auth/refresh",
-    });
+    const env = this.getNodeEnv();
+    response.clearCookie(
+      ACCESS_TOKEN_COOKIE,
+      clearAccessTokenCookieOptions(env),
+    );
+    response.clearCookie(
+      REFRESH_TOKEN_COOKIE,
+      clearRefreshTokenCookieOptions(env),
+    );
+    response.clearCookie(CSRF_TOKEN_COOKIE, clearCsrfTokenCookieOptions(env));
 
     return {
       ...result,

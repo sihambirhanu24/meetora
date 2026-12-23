@@ -145,7 +145,7 @@ export function SecuritySettings() {
         <div className="px-6 py-4 border-b border-[#E2E8F0]">
           <h2 className="text-lg font-semibold text-[#14213D]">Active Sessions</h2>
           <p className="text-sm text-[#64748B] mt-0.5">
-            Manage devices where you're currently signed in
+            Manage devices where you&apos;re currently signed in
           </p>
         </div>
         <div className="p-6">

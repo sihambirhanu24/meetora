@@ -1,243 +1,353 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
-import { io, Socket } from 'socket.io-client';
-import Cookies from 'js-cookie';
+'use client'
 
-interface ChatMessage {
-  id: string;
-  userId: string;
-  userName: string;
-  message: string;
-  timestamp: string;
+import { useEffect, useRef, useState, useCallback } from 'react'
+import { io, Socket } from 'socket.io-client'
+import { getApiBaseUrl } from '@/lib/config/env'
+import type {
+  MeetingChatMessage,
+  MeetingRoomPermissions,
+} from '@/features/meetings/types'
+
+export interface EmojiReaction {
+  id: string
+  meetingId?: string
+  emoji: string
+  userId: string
+  displayName?: string
+  userName?: string
+  createdAt?: string
+  timestamp: number
 }
 
-interface EmojiReaction {
-  id: string;
-  emoji: string;
-  userId: string;
-  userName: string;
-  timestamp: number;
+export interface ParticipantStatusUpdate {
+  meetingId?: string
+  userId: string
+  isHandRaised?: boolean
+  isMuted?: boolean
+  isCameraOff?: boolean
+  timestamp?: string
 }
 
-interface ParticipantStatus {
-  userId: string;
-  isHandRaised: boolean;
-  isMuted: boolean;
-  isCameraOff: boolean;
-}
-
-interface MeetingState {
+export interface MeetingStateSnapshot {
+  meetingId: string
+  hostId?: string
+  permissions?: MeetingRoomPermissions
   participants: Array<{
     user: {
-      id: string;
-      firstName: string;
-      lastName: string;
-      profileImage?: string;
-    };
-    isHandRaised: boolean;
-    isMuted: boolean;
-    isCameraOff: boolean;
-  }>;
-  activeParticipantCount: number;
+      id: string
+      firstName: string
+      lastName: string
+      profileImage?: string | null
+    }
+    role?: string
+    isOnline?: boolean
+    isHandRaised: boolean
+    isMuted: boolean
+    isCameraOff: boolean
+  }>
+  activeParticipantCount: number
 }
 
-interface UseMeetingSocketOptions {
-  meetingId: string;
-  onMessage?: (message: ChatMessage) => void;
-  onReaction?: (reaction: EmojiReaction) => void;
-  onStatusUpdate?: (update: { userId: string } & Partial<ParticipantStatus>) => void;
-  onParticipantJoined?: (data: any) => void;
-  onParticipantLeft?: (data: { userId: string }) => void;
-  onMeetingState?: (state: MeetingState) => void;
-  onScreenShareStarted?: (data: { userId: string; userName: string }) => void;
-  onScreenShareStopped?: (data: { userId: string }) => void;
-  onError?: (error: { message: string }) => void;
+export type SocketConnectionState =
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+
+export interface UseMeetingSocketOptions {
+  meetingId: string
+  enabled?: boolean
+  initialAudioMuted?: boolean
+  initialCameraOff?: boolean
+  onMessage?: (message: MeetingChatMessage) => void
+  onReaction?: (reaction: EmojiReaction) => void
+  onStatusUpdate?: (update: ParticipantStatusUpdate) => void
+  onParticipantJoined?: (data: {
+    userId: string
+    displayName?: string
+    role?: string
+    isMuted?: boolean
+    isCameraOff?: boolean
+    isHandRaised?: boolean
+  }) => void
+  onParticipantLeft?: (data: { userId: string; leftAt?: string }) => void
+  onMeetingState?: (state: MeetingStateSnapshot) => void
+  onPermissionsUpdated?: (permissions: MeetingRoomPermissions) => void
+  onHostMute?: (data: { userId: string; mutedBy: string }) => void
+  onParticipantRemoved?: (data: { userId: string; removedBy: string }) => void
+  onMeetingEnded?: (data: { endedBy: string; endedAt: string }) => void
+  onScreenShareStarted?: (data: { userId: string; userName: string }) => void
+  onScreenShareStopped?: (data: { userId: string }) => void
+  onReconnected?: () => void
+  onError?: (error: { code?: string; message: string; event?: string }) => void
 }
 
+function getSocketOrigin(): string {
+  const apiUrl = getApiBaseUrl()
+  // Strip trailing `/api` so Socket.IO connects to `http(s)://host/meetings` namespace
+  return apiUrl.replace(/\/api\/?$/, '')
+}
+
+/**
+ * Hardened Socket.IO hook for in-meeting real-time collaboration (Decision D3).
+ * Uses HttpOnly cookie authentication (`withCredentials: true`) — zero JS cookie parsing.
+ * Supports canonical `meeting:*` events, reconnect catch-up, and clean teardown.
+ */
 export function useMeetingSocket(options: UseMeetingSocketOptions) {
   const {
     meetingId,
-    onMessage,
-    onReaction,
-    onStatusUpdate,
-    onParticipantJoined,
-    onParticipantLeft,
-    onMeetingState,
-    onScreenShareStarted,
-    onScreenShareStopped,
-    onError,
-  } = options;
+    enabled = true,
+    initialAudioMuted = false,
+    initialCameraOff = false,
+  } = options
 
-  const socketRef = useRef<Socket | null>(null);
-  const [isConnected, setIsConnected] = useState(false);
-  const [isJoined, setIsJoined] = useState(false);
+  // Keep latest callbacks in a ref so we never tear down the socket on re-render
+  const callbacksRef = useRef(options)
+  callbacksRef.current = options
 
-  // Initialize socket connection
+  const socketRef = useRef<Socket | null>(null)
+  const hasConnectedOnceRef = useRef(false)
+  const isJoinedRef = useRef(false)
+  const [connectionState, setConnectionState] =
+    useState<SocketConnectionState>('connecting')
+  const [isJoined, setIsJoined] = useState(false)
+
   useEffect(() => {
-    const token = Cookies.get('access_token');
-    if (!token || !meetingId) return;
+    if (!enabled || !meetingId) {
+      setConnectionState('disconnected')
+      return
+    }
 
-    const socket = io(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/meetings`, {
-      auth: { token },
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionAttempts: 5,
-      reconnectionDelay: 1000,
-    });
+    hasConnectedOnceRef.current = false
+    isJoinedRef.current = false
+    let disposed = false
+    let retriedJoinOnError = false
+    let socket: Socket | null = null
+    setConnectionState('connecting')
 
-    socketRef.current = socket;
+    const emitJoin = (targetSocket: Socket) => {
+      if (disposed || !targetSocket.connected) return
+      targetSocket.emit('meeting:join', {
+        meetingId,
+        isMuted: callbacksRef.current.initialAudioMuted ?? initialAudioMuted,
+        isCameraOff: callbacksRef.current.initialCameraOff ?? initialCameraOff,
+      })
+    }
 
-    // Connection handlers
-    socket.on('connect', () => {
-      console.log('Socket connected');
-      setIsConnected(true);
-    });
+    // Defer socket creation by 0ms so React 18 dev StrictMode double-mounts
+    // cancel cleanly before opening a wasted WebSocket handshake.
+    const connectTimer = window.setTimeout(() => {
+      if (disposed) return
 
-    socket.on('disconnect', () => {
-      console.log('Socket disconnected');
-      setIsConnected(false);
-      setIsJoined(false);
-    });
+      const s = io(`${getSocketOrigin()}/meetings`, {
+        withCredentials: true,
+        transports: ['websocket', 'polling'],
+        reconnection: true,
+        reconnectionAttempts: 10,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 6000,
+      })
 
-    socket.on('connect_error', (error) => {
-      console.error('Socket connection error:', error);
-      setIsConnected(false);
-    });
+      socket = s
+      socketRef.current = s
 
-    // Meeting event handlers
-    socket.on('meeting-state', (state: MeetingState) => {
-      console.log('Meeting state received:', state);
-      onMeetingState?.(state);
-    });
+      s.on('connect', () => {
+        const wasReconnect = hasConnectedOnceRef.current
+        hasConnectedOnceRef.current = true
+        retriedJoinOnError = false
+        setConnectionState('connected')
+        emitJoin(s)
+        if (wasReconnect) {
+          callbacksRef.current.onReconnected?.()
+        }
+      })
 
-    socket.on('participant-joined', (data) => {
-      console.log('Participant joined:', data);
-      onParticipantJoined?.(data);
-    });
+      // Server emits auth:ready right after async handleConnection finishes DB auth
+      s.on('auth:ready', () => {
+        if (!isJoinedRef.current) {
+          emitJoin(s)
+        }
+      })
 
-    socket.on('participant-left', (data) => {
-      console.log('Participant left:', data);
-      onParticipantLeft?.(data);
-    });
+      s.on('disconnect', () => {
+        setConnectionState('disconnected')
+        isJoinedRef.current = false
+        setIsJoined(false)
+      })
 
-    socket.on('message-received', (message: ChatMessage) => {
-      console.log('Message received:', message);
-      onMessage?.(message);
-    });
+      s.io.on('reconnect_attempt', () => {
+        setConnectionState('reconnecting')
+      })
 
-    socket.on('reaction-received', (reaction: EmojiReaction) => {
-      console.log('Reaction received:', reaction);
-      onReaction?.(reaction);
-    });
+      s.on('connect_error', () => {
+        setConnectionState(
+          hasConnectedOnceRef.current ? 'reconnecting' : 'disconnected'
+        )
+      })
 
-    socket.on('status-updated', (update) => {
-      console.log('Status updated:', update);
-      onStatusUpdate?.(update);
-    });
+      // Only mark joined once the server confirms with meeting-state
+      s.on('meeting-state', (state: MeetingStateSnapshot) => {
+        isJoinedRef.current = true
+        setIsJoined(true)
+        retriedJoinOnError = false
+        callbacksRef.current.onMeetingState?.(state)
+      })
 
-    socket.on('screen-share-started', (data) => {
-      console.log('Screen share started:', data);
-      onScreenShareStarted?.(data);
-    });
+      s.on('meeting:user-joined', (data) => {
+        callbacksRef.current.onParticipantJoined?.(data)
+      })
 
-    socket.on('screen-share-stopped', (data) => {
-      console.log('Screen share stopped:', data);
-      onScreenShareStopped?.(data);
-    });
+      s.on('meeting:user-left', (data) => {
+        callbacksRef.current.onParticipantLeft?.(data)
+      })
 
-    socket.on('error', (error) => {
-      console.error('Socket error:', error);
-      onError?.(error);
-    });
+      s.on('meeting:message:new', (message: MeetingChatMessage) => {
+        callbacksRef.current.onMessage?.(message)
+      })
 
-    // Cleanup
+      s.on('meeting:reaction:new', (reaction: EmojiReaction) => {
+        callbacksRef.current.onReaction?.(reaction)
+      })
+
+      s.on('meeting:status:updated', (update: ParticipantStatusUpdate) => {
+        callbacksRef.current.onStatusUpdate?.(update)
+      })
+
+      s.on(
+        'meeting:permissions:updated',
+        (data: { permissions: MeetingRoomPermissions }) => {
+          if (data?.permissions) {
+            callbacksRef.current.onPermissionsUpdated?.(data.permissions)
+          }
+        }
+      )
+
+      s.on('meeting:host-mute', (data) => {
+        callbacksRef.current.onHostMute?.(data)
+      })
+
+      s.on('meeting:participant-removed', (data) => {
+        callbacksRef.current.onParticipantRemoved?.(data)
+      })
+
+      s.on('meeting:ended', (data) => {
+        callbacksRef.current.onMeetingEnded?.(data)
+      })
+
+      s.on('screen-share-started', (data) => {
+        callbacksRef.current.onScreenShareStarted?.(data)
+      })
+
+      s.on('screen-share-stopped', (data) => {
+        callbacksRef.current.onScreenShareStopped?.(data)
+      })
+
+      s.on('error', (error: { code?: string; message?: string; event?: string }) => {
+        // Recover cleanly from transient join race without spamming the user
+        if (
+          (error?.message === 'Not in a meeting' ||
+            (error?.event === 'meeting:join' && error?.code === 'UNAUTHORIZED')) &&
+          !retriedJoinOnError
+        ) {
+          retriedJoinOnError = true
+          isJoinedRef.current = false
+          setIsJoined(false)
+          window.setTimeout(() => emitJoin(s), 250)
+          return
+        }
+        callbacksRef.current.onError?.({
+          code: error?.code,
+          message: error?.message || 'Real-time connection error',
+          event: error?.event,
+        })
+      })
+    }, 0)
+
     return () => {
-      socket.disconnect();
-      socketRef.current = null;
-    };
-    // Only depend on meetingId - callbacks are handled by closure
+      disposed = true
+      window.clearTimeout(connectTimer)
+      if (socket) {
+        if (isJoinedRef.current) {
+          socket.emit('meeting:leave')
+        }
+        socket.disconnect()
+      }
+      socketRef.current = null
+      isJoinedRef.current = false
+      setIsJoined(false)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [meetingId]);
+  }, [meetingId, enabled])
 
-  // Join meeting
-  const joinMeeting = useCallback((isMuted = true, isCameraOff = true) => {
-    if (!socketRef.current || !isConnected) {
-      console.warn('Socket not connected, cannot join meeting');
-      return;
-    }
-
-    socketRef.current.emit('join-meeting', {
-      meetingId,
-      isMuted,
-      isCameraOff,
-    });
-
-    setIsJoined(true);
-    console.log('Joining meeting:', meetingId);
-  }, [meetingId, isConnected]);
-
-  // Leave meeting
   const leaveMeeting = useCallback(() => {
-    if (!socketRef.current) return;
-
-    socketRef.current.emit('leave-meeting');
-    setIsJoined(false);
-    console.log('Leaving meeting');
-  }, []);
-
-  // Send message
-  const sendMessage = useCallback((message: string) => {
-    if (!socketRef.current || !isJoined) {
-      console.warn('Not joined to meeting, cannot send message');
-      return;
+    const socket = socketRef.current
+    if (!socket) return
+    if (isJoinedRef.current) {
+      socket.emit('meeting:leave')
+      isJoinedRef.current = false
+      setIsJoined(false)
     }
+    socket.disconnect()
+  }, [])
 
-    socketRef.current.emit('send-message', { message });
-    console.log('Sending message:', message);
-  }, [isJoined]);
+  const sendMessage = useCallback(
+    (message: string, clientTempId?: string): boolean => {
+      const socket = socketRef.current
+      if (!socket || !socket.connected || !isJoinedRef.current) return false
+      socket.emit('meeting:message:send', {
+        meetingId,
+        message,
+        clientTempId,
+      })
+      return true
+    },
+    [meetingId]
+  )
 
-  // Send reaction
-  const sendReaction = useCallback((emoji: string) => {
-    if (!socketRef.current || !isJoined) {
-      console.warn('Not joined to meeting, cannot send reaction');
-      return;
-    }
+  const sendReaction = useCallback(
+    (emoji: string): boolean => {
+      const socket = socketRef.current
+      if (!socket || !socket.connected || !isJoinedRef.current) return false
+      socket.emit('meeting:reaction:send', { meetingId, emoji })
+      return true
+    },
+    [meetingId]
+  )
 
-    socketRef.current.emit('send-reaction', { emoji });
-    console.log('Sending reaction:', emoji);
-  }, [isJoined]);
+  const updateStatus = useCallback(
+    (status: {
+      isHandRaised?: boolean
+      isMuted?: boolean
+      isCameraOff?: boolean
+    }) => {
+      const socket = socketRef.current
+      if (!socket || !socket.connected || !isJoinedRef.current) return
+      socket.emit('meeting:status:update', { meetingId, ...status })
+    },
+    [meetingId]
+  )
 
-  // Update status
-  const updateStatus = useCallback((status: Partial<ParticipantStatus>) => {
-    if (!socketRef.current || !isJoined) {
-      console.warn('Not joined to meeting, cannot update status');
-      return;
-    }
-
-    socketRef.current.emit('update-status', status);
-    console.log('Updating status:', status);
-  }, [isJoined]);
-
-  // Notify screen share started
   const notifyScreenShareStarted = useCallback(() => {
-    if (!socketRef.current || !isJoined) return;
-    socketRef.current.emit('screen-share-started');
-  }, [isJoined]);
+    const socket = socketRef.current
+    if (!socket || !socket.connected || !isJoinedRef.current) return
+    socket.emit('screen-share-started')
+  }, [])
 
-  // Notify screen share stopped
   const notifyScreenShareStopped = useCallback(() => {
-    if (!socketRef.current || !isJoined) return;
-    socketRef.current.emit('screen-share-stopped');
-  }, [isJoined]);
+    const socket = socketRef.current
+    if (!socket || !socket.connected || !isJoinedRef.current) return
+    socket.emit('screen-share-stopped')
+  }, [])
 
   return {
-    isConnected,
+    connectionState,
+    isConnected: connectionState === 'connected',
     isJoined,
-    joinMeeting,
     leaveMeeting,
     sendMessage,
     sendReaction,
     updateStatus,
     notifyScreenShareStarted,
     notifyScreenShareStopped,
-  };
+  }
 }

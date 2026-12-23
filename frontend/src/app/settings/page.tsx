@@ -1,131 +1,309 @@
-'use client';
+'use client'
 
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { useAuth } from '@/features/auth/hooks/use-auth';
-import { AppSidebar } from '@/components/dashboard/AppSidebar';
-import { AppHeader } from '@/components/dashboard/AppHeader';
-import { MobileNav } from '@/components/dashboard/MobileNav';
-import { GeneralSettings } from '@/components/settings/GeneralSettings';
-import { PasswordSettings } from '@/components/settings/PasswordSettings';
-import { NotificationSettings } from '@/components/settings/NotificationSettings';
-import { SecuritySettings } from '@/components/settings/SecuritySettings';
+import * as React from 'react'
+import dynamic from 'next/dynamic'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+import {
+  Bell,
+  Building2,
+  Palette,
+  Shield,
+  SlidersHorizontal,
+  User as UserIcon,
+} from 'lucide-react'
+import { MeetoraShell, PageHeader } from '@/components/layout'
+import { ProfileSettingsPanel } from '@/components/settings/v2/profile-settings-panel'
+import { SkeletonCard, SkeletonPageHeader } from '@/components/ui/skeleton'
+import { AuthGuard } from '@/features/auth/components/auth-guard'
+import { useAuth } from '@/features/auth/hooks/use-auth'
+import { cn } from '@/lib/utils/cn'
 
-type SettingsTab = 'general' | 'password' | 'notifications' | 'security';
+const TabFallback = () => (
+  <div className="flex flex-col gap-5">
+    <SkeletonCard />
+    <SkeletonCard />
+  </div>
+)
 
-export default function SettingsPage() {
-  const { user, isLoading: authLoading, isAuthenticated } = useAuth();
-  const router = useRouter();
-  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+const AppearanceSettingsPanel = dynamic(
+  () =>
+    import('@/components/settings/v2/appearance-settings-panel').then(
+      (mod) => mod.AppearanceSettingsPanel
+    ),
+  { loading: TabFallback }
+)
 
-  useEffect(() => {
-    if (!authLoading && !isAuthenticated) {
-      router.push('/auth/sign-in');
+const NotificationSettings = dynamic(
+  () =>
+    import('@/components/settings/NotificationSettings').then(
+      (mod) => mod.NotificationSettings
+    ),
+  { loading: TabFallback }
+)
+
+const MeetingPreferencesPanel = dynamic(
+  () =>
+    import('@/components/settings/v2/meeting-preferences-panel').then(
+      (mod) => mod.MeetingPreferencesPanel
+    ),
+  { loading: TabFallback }
+)
+
+const SecuritySettingsPanel = dynamic(
+  () =>
+    import('@/components/settings/v2/security-settings-panel').then(
+      (mod) => mod.SecuritySettingsPanel
+    ),
+  { loading: TabFallback }
+)
+
+const WorkspaceSettingsPanel = dynamic(
+  () =>
+    import('@/components/settings/v2/workspace-settings-panel').then(
+      (mod) => mod.WorkspaceSettingsPanel
+    ),
+  { loading: TabFallback }
+)
+
+type SettingsTab =
+  | 'profile'
+  | 'appearance'
+  | 'notifications'
+  | 'meetings'
+  | 'security'
+  | 'workspaces'
+
+const VALID_TABS = new Set<SettingsTab>([
+  'profile',
+  'appearance',
+  'notifications',
+  'meetings',
+  'security',
+  'workspaces',
+])
+
+const TAB_SECTIONS: Array<{
+  heading: string
+  items: Array<{
+    id: SettingsTab
+    label: string
+    description: string
+    icon: React.ComponentType<{ className?: string }>
+  }>
+}> = [
+  {
+    heading: 'Account',
+    items: [
+      {
+        id: 'profile',
+        label: 'Profile',
+        description: 'Name, photo, and bio',
+        icon: UserIcon,
+      },
+      {
+        id: 'security',
+        label: 'Security',
+        description: 'Password, Google & sessions',
+        icon: Shield,
+      },
+    ],
+  },
+  {
+    heading: 'Preferences',
+    items: [
+      {
+        id: 'appearance',
+        label: 'Appearance',
+        description: 'Light, dark, or system theme',
+        icon: Palette,
+      },
+      {
+        id: 'notifications',
+        label: 'Notifications',
+        description: 'Channels & reminders',
+        icon: Bell,
+      },
+      {
+        id: 'meetings',
+        label: 'Audio & Video',
+        description: 'Browser-local join defaults',
+        icon: SlidersHorizontal,
+      },
+    ],
+  },
+  {
+    heading: 'Organization',
+    items: [
+      {
+        id: 'workspaces',
+        label: 'Workspaces',
+        description: 'Members, roles & invites',
+        icon: Building2,
+      },
+    ],
+  },
+]
+
+const ALL_TABS = TAB_SECTIONS.flatMap((section) => section.items)
+
+function SettingsContent() {
+  const router = useRouter()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
+  const { user } = useAuth()
+
+  const rawTab = searchParams.get('tab') as SettingsTab | null
+  const activeTab: SettingsTab =
+    rawTab && VALID_TABS.has(rawTab) ? rawTab : 'profile'
+
+  const handleSelectTab = (tab: SettingsTab) => {
+    const next = new URLSearchParams(searchParams.toString())
+    next.set('tab', tab)
+    // Clear one-time OAuth redirect feedback when navigating away from Security
+    if (tab !== 'security') {
+      next.delete('google')
+      next.delete('error')
     }
-  }, [authLoading, isAuthenticated, router]);
-
-  if (authLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC]">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-[#2563EB]"></div>
-      </div>
-    );
+    router.replace(`${pathname}?${next.toString()}`, { scroll: false })
   }
 
   if (!user) {
-    return null;
+    return (
+      <div className="flex flex-col gap-6">
+        <SkeletonPageHeader />
+        <SkeletonCard />
+      </div>
+    )
   }
 
-  const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
-    {
-      id: 'general',
-      label: 'General',
-      icon: (
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'password',
-      label: 'Password',
-      icon: (
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'notifications',
-      label: 'Notifications',
-      icon: (
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
-        </svg>
-      ),
-    },
-    {
-      id: 'security',
-      label: 'Security',
-      icon: (
-        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-        </svg>
-      ),
-    },
-  ];
-
   return (
-    <div className="min-h-screen bg-[#F8FAFC]">
-      <AppSidebar />
-      <MobileNav />
-      
-      <div className="lg:pl-52">
-        <AppHeader />
-        
-        <main className="p-6">
-          {/* Page Header */}
-          <div className="mb-6">
-            <h1 className="text-2xl font-semibold text-[#14213D]">Settings</h1>
-            <p className="text-sm text-[#64748B] mt-1">
-              Manage your account settings and preferences
-            </p>
-          </div>
+    <MeetoraShell>
+      <div className="flex flex-col gap-6">
+        <PageHeader
+          title="Settings"
+          description="Manage your account, security, preferences, and workspace settings."
+        />
 
-          <div className="flex flex-col lg:flex-row gap-6">
-            {/* Tabs Sidebar */}
-            <div className="lg:w-64 flex-shrink-0">
-              <nav className="bg-white rounded-lg border border-[#E2E8F0] overflow-hidden">
-                {tabs.map((tab) => (
-                  <button
-                    key={tab.id}
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`w-full flex items-center px-4 py-3 text-sm transition-colors border-b border-[#E2E8F0] last:border-b-0 ${
-                      activeTab === tab.id
-                        ? 'bg-blue-50 text-[#2563EB] font-medium'
-                        : 'text-[#64748B] hover:bg-slate-50'
-                    }`}
-                  >
-                    <span className={activeTab === tab.id ? 'text-[#2563EB]' : 'text-slate-400'}>
-                      {tab.icon}
-                    </span>
-                    <span className="ml-3">{tab.label}</span>
-                  </button>
-                ))}
-              </nav>
-            </div>
+        {/* Mobile / tablet horizontal scrollable tab pills */}
+        <nav
+          aria-label="Settings sections"
+          className="flex gap-1.5 overflow-x-auto pb-1 lg:hidden"
+        >
+          {ALL_TABS.map((tab) => {
+            const Icon = tab.icon
+            const selected = activeTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                aria-current={selected ? 'page' : undefined}
+                onClick={() => handleSelectTab(tab.id)}
+                className={cn(
+                  'inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border px-3 py-2 text-xs font-medium transition-colors',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+                  selected
+                    ? 'border-primary/25 bg-accent-soft text-accent-soft-foreground'
+                    : 'border-subtle bg-surface text-ink-secondary hover:border-strong hover:text-ink-primary'
+                )}
+              >
+                <Icon className="size-3.5" aria-hidden="true" />
+                <span>{tab.label}</span>
+              </button>
+            )
+          })}
+        </nav>
 
-            {/* Content Area */}
-            <div className="flex-1 min-w-0">
-              {activeTab === 'general' && <GeneralSettings />}
-              {activeTab === 'password' && <PasswordSettings />}
-              {activeTab === 'notifications' && <NotificationSettings />}
-              {activeTab === 'security' && <SecuritySettings />}
-            </div>
+        <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+          {/* Desktop vertical rail */}
+          <aside className="hidden lg:sticky lg:top-[calc(var(--header-height)+1.5rem)] lg:block lg:w-60 lg:shrink-0">
+            <nav
+              aria-label="Settings navigation"
+              className="flex flex-col gap-5 rounded-2xl border border-subtle bg-surface p-3 shadow-xs"
+            >
+              {TAB_SECTIONS.map((section) => (
+                <div key={section.heading} className="flex flex-col gap-1">
+                  <div className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    {section.heading}
+                  </div>
+                  {section.items.map((tab) => {
+                    const Icon = tab.icon
+                    const selected = activeTab === tab.id
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        aria-current={selected ? 'page' : undefined}
+                        onClick={() => handleSelectTab(tab.id)}
+                        className={cn(
+                          'flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors',
+                          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+                          selected
+                            ? 'bg-accent-soft text-accent-soft-foreground'
+                            : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary'
+                        )}
+                      >
+                        <Icon
+                          className={cn(
+                            'mt-0.5 size-4 shrink-0',
+                            selected ? 'text-primary' : 'text-ink-muted'
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0">
+                          <span
+                            className={cn(
+                              'block text-sm leading-tight',
+                              selected ? 'font-semibold' : 'font-medium'
+                            )}
+                          >
+                            {tab.label}
+                          </span>
+                          <span className="mt-0.5 block truncate text-[11px] text-ink-muted">
+                            {tab.description}
+                          </span>
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              ))}
+            </nav>
+          </aside>
+
+          {/* Active panel */}
+          <div className="min-w-0 flex-1">
+            {activeTab === 'profile' ? (
+              <ProfileSettingsPanel user={user} />
+            ) : null}
+            {activeTab === 'appearance' ? <AppearanceSettingsPanel /> : null}
+            {activeTab === 'notifications' ? <NotificationSettings /> : null}
+            {activeTab === 'meetings' ? <MeetingPreferencesPanel /> : null}
+            {activeTab === 'security' ? (
+              <SecuritySettingsPanel user={user} />
+            ) : null}
+            {activeTab === 'workspaces' ? (
+              <WorkspaceSettingsPanel user={user} />
+            ) : null}
           </div>
-        </main>
+        </div>
       </div>
-    </div>
-  );
+    </MeetoraShell>
+  )
+}
+
+export default function SettingsPage() {
+  return (
+    <React.Suspense
+      fallback={
+        <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 py-8 sm:px-6 lg:px-8">
+          <SkeletonPageHeader />
+          <SkeletonCard />
+        </div>
+      }
+    >
+      <AuthGuard>
+        <SettingsContent />
+      </AuthGuard>
+    </React.Suspense>
+  )
 }
