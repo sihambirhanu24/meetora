@@ -352,6 +352,21 @@ describe("Backend Security Hardening", () => {
       );
     });
 
+    it("never exposes Prisma invocation details or server paths even in development", () => {
+      process.env.NODE_ENV = "development";
+      const prismaErr = new Error(
+        "Invalid `this.prisma.loginAttempt.findFirst()` invocation in /opt/render/project/src/backend/dist/src/auth/auth.service.js:638:60 The table `public.login_attempts` does not exist in the current database.",
+      );
+      prismaErr.name = "PrismaClientKnownRequestError";
+      const res = runFilter(prismaErr, "/api/auth/login");
+
+      expect(res.statusCode).toBe(HttpStatus.INTERNAL_SERVER_ERROR);
+      expect(res.body.message).toEqual(["Internal server error"]);
+      expect(res.body.stack).toBeUndefined();
+      expect(JSON.stringify(res.body)).not.toContain("login_attempts");
+      expect(JSON.stringify(res.body)).not.toContain("/opt/render/");
+    });
+
     it("preserves custom error code on HttpException", () => {
       process.env.NODE_ENV = "production";
       const res = runFilter(
