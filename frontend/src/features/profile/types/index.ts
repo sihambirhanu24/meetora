@@ -5,11 +5,16 @@ export interface User {
   email: string;
   firstName: string;
   lastName: string;
-  profileImage?: string;
-  jobTitle?: string;
-  bio?: string;
+  profileImage?: string | null;
+  jobTitle?: string | null;
+  bio?: string | null;
   emailVerified: boolean;
   accountStatus: AccountStatus;
+  hasPassword?: boolean;
+  googleLinked?: boolean;
+  googleEmail?: string | null;
+  googleLinkedAt?: string | null;
+  passwordChangedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -19,4 +24,13 @@ export interface UpdateProfileRequest {
   lastName?: string;
   bio?: string;
   jobTitle?: string;
+}
+
+export interface UpdateAvatarRequest {
+  dataUrl: string;
+}
+
+export interface DeleteAccountRequest {
+  currentPassword?: string;
+  confirmation?: string;
 }

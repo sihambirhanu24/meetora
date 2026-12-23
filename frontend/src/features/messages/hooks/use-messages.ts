@@ -11,6 +11,8 @@ import {
 // Query keys
 export const messagesKeys = {
   all: ['messages'] as const,
+  contacts: (query: string, scope = 'all') =>
+    [...messagesKeys.all, 'contacts', scope, query] as const,
   conversations: () => [...messagesKeys.all, 'conversations'] as const,
   conversation: (id: string) =>
     [...messagesKeys.conversations(), id] as const,
@@ -18,6 +20,19 @@ export const messagesKeys = {
     [...messagesKeys.conversation(id), 'messages'] as const,
   workspaceConversations: (workspaceId: string) =>
     [...messagesKeys.conversations(), 'workspace', workspaceId] as const,
+};
+
+export const useSearchContacts = (
+  query: string,
+  enabled = true,
+  scope: 'all' | 'teammates' | 'people' = 'all'
+) => {
+  return useQuery({
+    queryKey: messagesKeys.contacts(query.trim(), scope),
+    queryFn: () => messagesApi.searchContacts(query, scope),
+    enabled,
+    staleTime: 20 * 1000,
+  });
 };
 
 // ==================== CONVERSATIONS ====================
@@ -28,6 +43,8 @@ export const useConversations = (workspaceId?: string) => {
       ? messagesKeys.workspaceConversations(workspaceId)
       : messagesKeys.conversations(),
     queryFn: () => messagesApi.getUserConversations(workspaceId),
+    staleTime: 30 * 1000, // 30 seconds - conversations don't change often
+    refetchOnWindowFocus: false, // Real-time updates via Socket.IO
   });
 };
 
@@ -36,6 +53,8 @@ export const useConversation = (conversationId: string) => {
     queryKey: messagesKeys.conversation(conversationId),
     queryFn: () => messagesApi.getConversation(conversationId),
     enabled: !!conversationId,
+    staleTime: 60 * 1000, // 60 seconds
+    refetchOnWindowFocus: false, // Real-time updates via Socket.IO
   });
 };
 
@@ -152,6 +171,8 @@ export const useMessages = (conversationId: string, limit?: number) => {
     queryKey: messagesKeys.conversationMessages(conversationId),
     queryFn: () => messagesApi.getMessages(conversationId, limit),
     enabled: !!conversationId,
+    staleTime: 10 * 1000, // 10 seconds - messages update frequently
+    refetchOnWindowFocus: false, // Real-time updates via Socket.IO
   });
 };
 

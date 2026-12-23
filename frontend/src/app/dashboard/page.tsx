@@ -1,162 +1,255 @@
-'use client';
+'use client'
 
-import { useEffect, useState, Suspense } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { useQueryClient } from '@tanstack/react-query';
-import { useAuth } from '@/features/auth/hooks/use-auth';
-import { AppSidebar } from '@/components/dashboard/AppSidebar';
-import { AppHeader } from '@/components/dashboard/AppHeader';
-import { MobileNav } from '@/components/dashboard/MobileNav';
-import { WelcomeSection } from '@/components/dashboard/WelcomeSection';
-import { ProfileSummaryCard } from '@/components/dashboard/ProfileSummaryCard';
-import { WorkspaceSummaryCard } from '@/components/dashboard/WorkspaceSummaryCard';
-import { WorkspaceCountCard } from '@/components/dashboard/WorkspaceCountCard';
-import { QuickAccessCard } from '@/components/dashboard/QuickAccessCard';
-import { ScheduledMeetingsPanel } from '@/components/dashboard/ScheduledMeetingsPanel';
-import { MeetingRoomPanel } from '@/components/dashboard/MeetingRoomPanel';
-import { DeviceCheckPanel } from '@/components/dashboard/DeviceCheckPanel';
-import { RecentActivityPanel } from '@/components/dashboard/RecentActivityPanel';
+import * as React from 'react'
+import Link from 'next/link'
+import { useRouter, useSearchParams } from 'next/navigation'
+import { useQueryClient } from '@tanstack/react-query'
+import { motion } from 'framer-motion'
+import { Settings } from 'lucide-react'
+import { AppShell } from '@/components/layout'
+import { Button } from '@/components/ui/button'
+import { SkeletonCard, SkeletonPageHeader } from '@/components/ui/skeleton'
+import { SimpleTooltip } from '@/components/ui/tooltip'
+import { toast } from '@/components/ui/toaster'
+import { AuthGuard } from '@/features/auth/components/auth-guard'
+import { UnverifiedEmailBanner } from '@/features/auth/components/unverified-email-banner'
+import { AUTH_QUERY_KEY, useAuth } from '@/features/auth/hooks/use-auth'
+import {
+  usePendingInvites,
+  useTodayCount,
+} from '@/features/meetings/hooks/use-meetings'
+import { useConversations } from '@/features/messages/hooks/use-messages'
+import NotificationBell from '@/features/notifications/components/NotificationBell'
+import { useNotifications } from '@/features/notifications/hooks/use-notifications'
+import { useWorkspaces } from '@/features/workspaces/hooks/use-workspaces'
+import { fadeUpVariants, staggerContainerVariants } from '@/lib/motion'
 
-// Separate component that uses useSearchParams — must be inside <Suspense>
+import { ActivityFeedPanel } from '@/components/dashboard/v2/activity-feed-panel'
+import { DashboardHero } from '@/components/dashboard/v2/dashboard-hero'
+import { DashboardUserMenu } from '@/components/dashboard/v2/dashboard-user-menu'
+import { DashboardWorkspaceSwitcher } from '@/components/dashboard/v2/dashboard-workspace-switcher'
+import { GlobalSearchDialog } from '@/components/dashboard/v2/global-search-dialog'
+import { MeetingCommandStrip } from '@/components/dashboard/v2/meeting-command-strip'
+import {
+  InstantMeetingModal,
+  JoinMeetingModal,
+  ScheduleMeetingModal,
+} from '@/components/dashboard/v2/meeting-dialogs'
+import { PersonalRoomCard } from '@/components/dashboard/v2/personal-room-card'
+import { UpcomingMeetingsPanel } from '@/components/dashboard/v2/upcoming-meetings-panel'
+import { WorkspacePulseCard } from '@/components/dashboard/v2/workspace-pulse-card'
+
 function GoogleLoginHandler() {
-  const searchParams = useSearchParams();
-  const queryClient = useQueryClient();
-  const router = useRouter();
-  const [handled, setHandled] = useState(false);
+  const searchParams = useSearchParams()
+  const queryClient = useQueryClient()
+  const router = useRouter()
+  const handledRef = React.useRef(false)
 
-  useEffect(() => {
-    const googleLogin = searchParams.get('google_login');
-    if (googleLogin === 'success' && !handled) {
-      setHandled(true);
-      queryClient.invalidateQueries({ queryKey: ['currentUser'] });
-      router.replace('/dashboard');
+  React.useEffect(() => {
+    if (searchParams.get('google_login') === 'success' && !handledRef.current) {
+      handledRef.current = true
+      queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY })
+      toast.success('Signed in with Google')
+      router.replace('/dashboard', { scroll: false })
     }
-  }, [searchParams, queryClient, router, handled]);
+  }, [searchParams, queryClient, router])
 
-  return null;
+  return null
 }
 
-export default function DashboardPage() {
-  const { user, isLoading, isAuthenticated } = useAuth();
-  const router = useRouter();
+function DashboardContent() {
+  const { user, logout, logoutMutation } = useAuth()
+  const { data: workspaces = [], isLoading: workspacesLoading } = useWorkspaces()
+  const { data: todayData } = useTodayCount()
+  const { data: pendingInvites = [] } = usePendingInvites()
+  const { data: conversations = [] } = useConversations()
+  const { unreadCount: unreadNotifications } = useNotifications(false, {
+    enableSocket: false,
+  })
 
-  useEffect(() => {
-    if (!isLoading && !isAuthenticated) {
-      router.push('/auth/sign-in');
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = React.useState<
+    string | null
+  >(null)
+  const [searchOpen, setSearchOpen] = React.useState(false)
+  const [instantOpen, setInstantOpen] = React.useState(false)
+  const [scheduleOpen, setScheduleOpen] = React.useState(false)
+  const [joinOpen, setJoinOpen] = React.useState(false)
+
+  React.useEffect(() => {
+    if (!selectedWorkspaceId && workspaces.length > 0) {
+      setSelectedWorkspaceId(workspaces[0].id)
+    } else if (
+      selectedWorkspaceId &&
+      workspaces.length > 0 &&
+      !workspaces.some((w) => w.id === selectedWorkspaceId)
+    ) {
+      setSelectedWorkspaceId(workspaces[0].id)
     }
-  }, [isLoading, isAuthenticated, router]);
+  }, [workspaces, selectedWorkspaceId])
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-[#2563EB]"></div>
-      </div>
-    );
-  }
+  // Global Cmd+K / Ctrl+K command palette shortcut
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setSearchOpen((prev) => !prev)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  const unreadMessages = React.useMemo(
+    () =>
+      conversations.reduce(
+        (sum, conv) => sum + (conv.unreadCount ?? 0),
+        0
+      ),
+    [conversations]
+  )
 
   if (!user) {
-    return null;
+    return (
+      <div className="flex flex-col gap-6">
+        <SkeletonPageHeader />
+        <SkeletonCard />
+      </div>
+    )
   }
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      {/* Handle ?google_login=success param safely inside Suspense */}
-      <Suspense fallback={null}>
+    <AppShell
+      unreadMessages={unreadMessages}
+      onOpenSearch={() => setSearchOpen(true)}
+      sidebarTopSlot={
+        <DashboardWorkspaceSwitcher
+          workspaces={workspaces}
+          selectedId={selectedWorkspaceId}
+          onSelect={setSelectedWorkspaceId}
+          isLoading={workspacesLoading}
+        />
+      }
+      quickActionsSlot={
+        <SimpleTooltip label="Settings" side="bottom">
+          <Button
+            asChild
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Open settings"
+            className="text-ink-secondary hover:text-ink-primary"
+          >
+            <Link href="/settings">
+              <Settings className="size-4" aria-hidden="true" />
+            </Link>
+          </Button>
+        </SimpleTooltip>
+      }
+      notificationSlot={<NotificationBell />}
+      userMenuSlot={
+        <DashboardUserMenu
+          user={user}
+          onSignOut={() => {
+            logout().catch(() => undefined)
+          }}
+          signingOut={logoutMutation.isPending}
+        />
+      }
+    >
+      <React.Suspense fallback={null}>
         <GoogleLoginHandler />
-      </Suspense>
+      </React.Suspense>
 
-      {/* Mobile Navigation */}
-      <MobileNav />
+      <motion.div
+        variants={staggerContainerVariants}
+        initial="hidden"
+        animate="visible"
+        className="flex flex-col gap-6"
+      >
+        {!user.emailVerified ? (
+          <motion.div variants={fadeUpVariants}>
+            <UnverifiedEmailBanner email={user.email} />
+          </motion.div>
+        ) : null}
 
-      {/* Sidebar - Desktop Only */}
-      <div className="hidden lg:block">
-        <AppSidebar />
-      </div>
+        {/* Centerpiece Hero */}
+        <motion.div variants={fadeUpVariants}>
+          <DashboardHero
+            firstName={user.firstName}
+            todayMeetingsCount={todayData?.count ?? 0}
+            pendingInvitesCount={pendingInvites.length}
+            unreadNotificationsCount={unreadNotifications}
+            onCreateMeeting={() => setInstantOpen(true)}
+            onJoinMeeting={() => setJoinOpen(true)}
+          />
+        </motion.div>
 
-      {/* Main Content Area */}
-      <div className="lg:ml-52 pt-16 lg:pt-0 transition-all duration-300">
-        {/* Header - Desktop Only */}
-        <div className="hidden lg:block">
-          <AppHeader />
+        {/* Refined 3-slot Meeting Command Strip */}
+        <motion.div variants={fadeUpVariants}>
+          <MeetingCommandStrip
+            onStartInstant={() => setInstantOpen(true)}
+            onSchedule={() => setScheduleOpen(true)}
+            onJoinWithCode={() => setJoinOpen(true)}
+          />
+        </motion.div>
+
+        {/* Main Asymmetric 8 / 4 Content Grid */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+          <motion.div
+            variants={fadeUpVariants}
+            className="flex flex-col gap-6 lg:col-span-8"
+          >
+            <UpcomingMeetingsPanel onSchedule={() => setScheduleOpen(true)} />
+            <ActivityFeedPanel currentUserId={user.id} />
+          </motion.div>
+
+          <motion.div
+            variants={fadeUpVariants}
+            className="flex flex-col gap-6 lg:col-span-4"
+          >
+            <PersonalRoomCard user={user} />
+            <WorkspacePulseCard
+              workspaces={workspaces}
+              selectedId={selectedWorkspaceId}
+              isLoading={workspacesLoading}
+            />
+          </motion.div>
         </div>
+      </motion.div>
 
-        {/* Main Content */}
-        <main className="p-4 sm:p-6">
-          {/* Welcome Section */}
-          <WelcomeSection />
-
-          {/* Summary Cards Row */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mb-6">
-            <ProfileSummaryCard />
-            <WorkspaceSummaryCard />
-            <WorkspaceCountCard />
-          </div>
-
-          {/* Quick Access Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-            <QuickAccessCard
-              title="Upcoming Meetings"
-              description="View and manage your scheduled meetings and calendar"
-              icon={
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                </svg>
-              }
-              href="/meetings"
-              linkText="View calendar"
-            />
-            <QuickAccessCard
-              title="My Workspaces"
-              description="Access and manage all your team workspaces"
-              icon={
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-                </svg>
-              }
-              href="/workspaces"
-              linkText="Manage spaces"
-            />
-            <QuickAccessCard
-              title="Cloud Recordings"
-              description="Browse and share your recorded meetings"
-              icon={
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                </svg>
-              }
-              href="/recordings"
-              linkText="Browse recordings"
-            />
-            <QuickAccessCard
-              title="Chat & Channels"
-              description="Connect with your team through messages"
-              icon={
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-                </svg>
-              }
-              href="/messages"
-              linkText="Open messages"
-            />
-          </div>
-
-          {/* Main Content Grid - Two Columns */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Left Column - Scheduled Meetings (takes 2 columns on large screens) */}
-            <div className="lg:col-span-2">
-              <ScheduledMeetingsPanel />
-            </div>
-
-            {/* Right Column - Utility Panels (takes 1 column on large screens) */}
-            <div className="space-y-6">
-              <MeetingRoomPanel />
-              <DeviceCheckPanel />
-              <RecentActivityPanel />
-            </div>
-          </div>
-        </main>
-      </div>
-    </div>
-  );
+      {/* Command-Palette Global Search & Accessible Radix Meeting Dialogs */}
+      <GlobalSearchDialog
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        onStartInstantMeeting={() => setInstantOpen(true)}
+        onScheduleMeeting={() => setScheduleOpen(true)}
+      />
+      <InstantMeetingModal open={instantOpen} onOpenChange={setInstantOpen} />
+      <ScheduleMeetingModal
+        open={scheduleOpen}
+        onOpenChange={setScheduleOpen}
+      />
+      <JoinMeetingModal open={joinOpen} onOpenChange={setJoinOpen} />
+    </AppShell>
+  )
 }
 
+export default function DashboardPage() {
+  return (
+    <React.Suspense
+      fallback={
+        <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 py-8 sm:px-6 lg:px-8">
+          <SkeletonPageHeader />
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <SkeletonCard />
+            <SkeletonCard />
+            <SkeletonCard />
+          </div>
+        </div>
+      }
+    >
+      <AuthGuard>
+        <DashboardContent />
+      </AuthGuard>
+    </React.Suspense>
+  )
+}

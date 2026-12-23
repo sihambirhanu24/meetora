@@ -1,160 +1,334 @@
-'use client';
+'use client'
 
-import { useEffect, useState } from 'react';
-import { useRouter, useParams } from 'next/navigation';
-import Link from 'next/link';
-import { useAuth } from '@/features/auth/hooks/use-auth';
-import { useWorkspace, useWorkspaceMembers } from '@/features/workspaces/hooks/use-workspaces';
-import { AppSidebar } from '@/components/dashboard/AppSidebar';
-import { AppHeader } from '@/components/dashboard/AppHeader';
-import { MobileNav } from '@/components/dashboard/MobileNav';
-import { MemberList } from '@/components/workspaces/MemberList';
-import { InviteMemberModal } from '@/components/workspaces/InviteMemberModal';
+import * as React from 'react'
+import Link from 'next/link'
+import { useParams } from 'next/navigation'
+import { motion } from 'framer-motion'
+import {
+  Activity,
+  ArrowLeft,
+  Settings,
+  Users,
+  Layers,
+  Mail,
+} from 'lucide-react'
+import { MeetoraShell } from '@/components/layout/meetora-shell'
+import { WorkspaceSettingsPanel } from '@/components/settings/v2/workspace-settings-panel'
+import { Avatar } from '@/components/ui/avatar'
+import { Badge, RoleBadge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { EmptyState } from '@/components/ui/empty-state'
+import { ErrorState } from '@/components/ui/error-state'
+import { Skeleton, SkeletonCard, SkeletonPageHeader } from '@/components/ui/skeleton'
+import { AuthGuard } from '@/features/auth/components/auth-guard'
+import { useAuth } from '@/features/auth/hooks/use-auth'
+import {
+  useWorkspace,
+  useWorkspaceActivity,
+  useWorkspaceMembers,
+} from '@/features/workspaces/hooks/use-workspaces'
+import { TRANSITION_SPRING } from '@/lib/motion'
+import { cn } from '@/lib/utils/cn'
 
-export default function WorkspaceDetailPage() {
-  const { user, isLoading: authLoading, isAuthenticated } = useAuth();
-  const router = useRouter();
-  const params = useParams();
-  const workspaceId = params?.id as string;
+type TabId = 'overview' | 'members' | 'activity' | 'manage'
 
-  const { data: workspace, isLoading: workspaceLoading, error } = useWorkspace(workspaceId);
-  const { data: members, isLoading: membersLoading } = useWorkspaceMembers(workspaceId);
-  const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
+function WorkspaceDetailContent() {
+  const params = useParams()
+  const { user } = useAuth()
+  const workspaceId = params?.id as string
 
-  useEffect(() => {
-    if (!authLoading && !isAuthenticated) {
-      router.push('/auth/sign-in');
-    }
-  }, [authLoading, isAuthenticated, router]);
+  const {
+    data: workspace,
+    isLoading,
+    error,
+    refetch,
+  } = useWorkspace(workspaceId)
+  const { data: members = [], isLoading: membersLoading } =
+    useWorkspaceMembers(workspaceId)
+  const { data: activities = [], isLoading: activityLoading } =
+    useWorkspaceActivity(workspaceId)
 
-  useEffect(() => {
-    if (error && (error as any)?.response?.status === 403) {
-      router.push('/workspaces');
-    }
-  }, [error, router]);
+  const [activeTab, setActiveTab] = React.useState<TabId>('overview')
 
-  if (authLoading || workspaceLoading) {
+  if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC]">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-[#2563EB]"></div>
-      </div>
-    );
+      <MeetoraShell selectedWorkspaceId={workspaceId}>
+        <SkeletonPageHeader />
+        <div className="mt-6">
+          <SkeletonCard />
+        </div>
+      </MeetoraShell>
+    )
   }
 
-  if (!user || !workspace) {
-    return null;
+  if (error || !workspace || !user) {
+    return (
+      <MeetoraShell>
+        <ErrorState
+          title="Workspace unavailable"
+          description="This workspace may not exist or you may not have permission to view it."
+          onRetry={() => refetch()}
+        />
+      </MeetoraShell>
+    )
   }
 
-  const canManageWorkspace = workspace.myRole === 'owner' || workspace.myRole === 'admin';
+  const tabs: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'overview', label: 'Overview', icon: Layers },
+    { id: 'members', label: 'Members', icon: Users },
+    { id: 'activity', label: 'Activity', icon: Activity },
+    { id: 'manage', label: 'Manage & Settings', icon: Settings },
+  ]
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC]">
-      <AppSidebar />
-      <MobileNav />
-      
-      <div className="lg:pl-52">
-        <AppHeader />
-        
-        <main className="p-6">
-          {/* Breadcrumb */}
-          <div className="mb-6">
-            <nav className="flex items-center text-sm text-[#64748B]">
-              <Link href="/workspaces" className="hover:text-[#2563EB] transition-colors">
-                Workspaces
-              </Link>
-              <svg className="w-4 h-4 mx-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-              </svg>
-              <span className="text-[#14213D] font-medium">{workspace.name}</span>
-            </nav>
+    <MeetoraShell selectedWorkspaceId={workspace.id}>
+      <div className="flex flex-col gap-6">
+        <Link
+          href="/workspaces"
+          className="inline-flex w-fit items-center gap-1.5 text-xs font-medium text-ink-secondary transition-colors hover:text-ink-primary"
+        >
+          <ArrowLeft className="size-3.5" aria-hidden="true" />
+          Back to Workspaces
+        </Link>
+
+        {/* Workspace Hero Banner */}
+        <Card className="overflow-hidden">
+          <div className="flex flex-col gap-4 p-6 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <RoleBadge role={workspace.myRole || 'member'} />
+                <Badge variant={workspace.isPublic ? 'info' : 'default'}>
+                  {workspace.isPublic ? 'Public' : 'Private'}
+                </Badge>
+              </div>
+              <h1 className="mt-2.5 truncate text-2xl font-bold tracking-tight text-ink-primary sm:text-3xl">
+                {workspace.name}
+              </h1>
+              {workspace.description ? (
+                <p className="mt-1.5 max-w-2xl text-sm text-ink-secondary">
+                  {workspace.description}
+                </p>
+              ) : null}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Button asChild variant="secondary" size="sm">
+                <Link href="/messages">Open Messages</Link>
+              </Button>
+              <Button asChild size="sm">
+                <Link href={`/settings?tab=workspaces&workspaceId=${encodeURIComponent(workspace.id)}`}>
+                  <Settings className="size-3.5" aria-hidden="true" />
+                  Settings
+                </Link>
+              </Button>
+            </div>
           </div>
 
-          {/* Workspace Header */}
-          <div className="bg-white rounded-lg border border-[#E2E8F0] p-6 mb-6">
-            <div className="flex items-start justify-between">
-              <div className="flex items-start">
-                <div className="w-16 h-16 rounded-lg bg-blue-100 flex items-center justify-center flex-shrink-0">
-                  <span className="text-2xl font-bold text-[#2563EB]">
-                    {workspace.name.charAt(0).toUpperCase()}
-                  </span>
-                </div>
-                <div className="ml-4">
-                  <h1 className="text-2xl font-semibold text-[#14213D]">{workspace.name}</h1>
-                  <p className="text-sm text-[#64748B] mt-1">/{workspace.slug}</p>
-                  {workspace.description && (
-                    <p className="text-sm text-[#64748B] mt-2">{workspace.description}</p>
+          <div
+            role="tablist"
+            aria-label="Workspace sections"
+            className="flex gap-1 overflow-x-auto border-t border-subtle bg-surface-muted/40 px-4 py-2"
+          >
+            {tabs.map((tab) => {
+              const Icon = tab.icon
+              const active = activeTab === tab.id
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={cn(
+                    'relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+                    active
+                      ? 'text-ink-primary'
+                      : 'text-ink-secondary hover:text-ink-primary'
                   )}
-                  <div className="flex items-center space-x-4 mt-3">
-                    <div className="flex items-center text-sm text-[#64748B]">
-                      <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" />
-                      </svg>
-                      {workspace.memberCount} {workspace.memberCount === 1 ? 'member' : 'members'}
-                    </div>
-                    {workspace.isPublic && (
-                      <div className="flex items-center text-sm text-[#64748B]">
-                        <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                        </svg>
-                        Public
-                      </div>
+                >
+                  {active ? (
+                    <motion.span
+                      layoutId="workspace-detail-tab"
+                      transition={TRANSITION_SPRING}
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-lg bg-surface shadow-xs"
+                    />
+                  ) : null}
+                  <Icon
+                    className={cn(
+                      'relative z-10 size-3.5',
+                      active ? 'text-primary' : 'text-ink-muted'
                     )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center space-x-3">
-                {canManageWorkspace && (
-                  <>
-                    <button
-                      onClick={() => setIsInviteModalOpen(true)}
-                      className="px-4 py-2.5 text-sm font-medium text-white bg-[#2563EB] rounded-lg hover:bg-blue-600 transition-colors flex items-center"
-                    >
-                      <svg className="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" />
-                      </svg>
-                      Invite Members
-                    </button>
-                    <Link
-                      href={`/workspaces/${workspaceId}/settings`}
-                      className="px-4 py-2.5 text-sm font-medium border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 transition-colors"
-                    >
-                      Settings
-                    </Link>
-                  </>
-                )}
-              </div>
-            </div>
+                    aria-hidden="true"
+                  />
+                  <span className="relative z-10">{tab.label}</span>
+                </button>
+              )
+            })}
           </div>
+        </Card>
 
-          {/* Members Section */}
-          {membersLoading ? (
-            <div className="bg-white rounded-lg border border-[#E2E8F0] p-6 animate-pulse">
-              <div className="h-6 bg-slate-200 rounded w-1/4 mb-4"></div>
-              <div className="space-y-3">
-                {[1, 2, 3].map((i) => (
-                  <div key={i} className="h-16 bg-slate-200 rounded"></div>
-                ))}
-              </div>
-            </div>
-          ) : members && members.length > 0 ? (
-            <MemberList
-              workspaceId={workspaceId}
-              members={members}
-              myRole={workspace.myRole || 'member'}
-              currentUserId={user.id}
-            />
-          ) : null}
-        </main>
+        {activeTab === 'overview' ? (
+          <div className="grid gap-4 md:grid-cols-3">
+            <Card>
+              <CardContent className="p-5">
+                <p className="text-xs font-medium text-ink-muted">Members</p>
+                <p className="mt-1.5 text-3xl font-bold tabular-nums text-ink-primary">
+                  {members.length || workspace.memberCount || 1}
+                </p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-5">
+                <p className="text-xs font-medium text-ink-muted">Your role</p>
+                <div className="mt-2.5">
+                  <RoleBadge role={workspace.myRole || 'member'} />
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-5">
+                <p className="text-xs font-medium text-ink-muted">Visibility</p>
+                <p className="mt-1.5 text-lg font-semibold text-ink-primary">
+                  {workspace.isPublic ? 'Public' : 'Private'}
+                </p>
+              </CardContent>
+            </Card>
+          </div>
+        ) : activeTab === 'members' ? (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Workspace members</CardTitle>
+              <CardDescription>
+                Everyone who currently has access to {workspace.name}.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {membersLoading ? (
+                <div className="flex flex-col gap-2.5">
+                  {[1, 2, 3].map((i) => (
+                    <Skeleton key={i} className="h-14 w-full rounded-xl" />
+                  ))}
+                </div>
+              ) : members.length === 0 ? (
+                <EmptyState
+                  icon={<Users className="size-5" aria-hidden="true" />}
+                  title="No members yet"
+                  description="Invite teammates from the Manage & Settings tab."
+                />
+              ) : (
+                <ul className="divide-y divide-subtle rounded-xl border border-subtle">
+                  {members.map((member) => {
+                    const name =
+                      `${member.user.firstName} ${member.user.lastName}`.trim() ||
+                      member.user.email
+                    return (
+                      <li
+                        key={member.id}
+                        className="flex items-center justify-between gap-3 p-3.5"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <Avatar
+                            src={member.user.profileImage}
+                            name={name}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-ink-primary">
+                              {name}
+                            </p>
+                            <p className="truncate text-xs text-ink-secondary">
+                              {member.user.email}
+                            </p>
+                          </div>
+                        </div>
+                        <RoleBadge role={member.role} />
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        ) : activeTab === 'activity' ? (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Recent activity</CardTitle>
+              <CardDescription>
+                Member joins and invitation updates for {workspace.name}.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {activityLoading ? (
+                <Skeleton className="h-32 w-full rounded-xl" />
+              ) : activities.length === 0 ? (
+                <EmptyState
+                  icon={<Activity className="size-5" aria-hidden="true" />}
+                  title="No activity yet"
+                  description="Membership and invitation events will appear here."
+                />
+              ) : (
+                <ul className="divide-y divide-subtle rounded-xl border border-subtle">
+                  {activities.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex items-center justify-between gap-3 p-3.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-ink-secondary">
+                          {item.type.includes('invitation') ? (
+                            <Mail className="size-4" aria-hidden="true" />
+                          ) : (
+                            <Users className="size-4" aria-hidden="true" />
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium text-ink-primary capitalize">
+                            {item.type.replace(/_/g, ' ')}
+                          </p>
+                          <p className="truncate text-xs text-ink-secondary">
+                            {item.user
+                              ? `${item.user.firstName} ${item.user.lastName}`
+                              : item.metadata?.email || ''}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-ink-muted">
+                        {new Date(item.timestamp).toLocaleDateString()}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        ) : (
+          <WorkspaceSettingsPanel user={user} initialWorkspaceId={workspace.id} />
+        )}
       </div>
+    </MeetoraShell>
+  )
+}
 
-      {/* Invite Member Modal */}
-      <InviteMemberModal
-        isOpen={isInviteModalOpen}
-        onClose={() => setIsInviteModalOpen(false)}
-        workspaceId={workspaceId}
-        workspaceName={workspace.name}
-      />
-    </div>
-  );
+export default function WorkspaceDetailPage() {
+  return (
+    <React.Suspense
+      fallback={
+        <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 py-8 sm:px-6 lg:px-8">
+          <SkeletonPageHeader />
+          <SkeletonCard />
+        </div>
+      }
+    >
+      <AuthGuard>
+        <WorkspaceDetailContent />
+      </AuthGuard>
+    </React.Suspense>
+  )
 }

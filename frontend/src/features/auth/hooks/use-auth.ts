@@ -1,103 +1,136 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRouter } from 'next/navigation';
-import { authApi } from '../api/auth-api';
-import {
-  RegisterRequest,
-  LoginRequest,
-  ForgotPasswordRequest,
-  ResetPasswordRequest,
-  ChangePasswordRequest,
-  VerifyEmailRequest,
-} from '../types';
+'use client'
 
-export const useAuth = () => {
-  const queryClient = useQueryClient();
-  const router = useRouter();
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useRouter } from 'next/navigation'
+import { useEffect } from 'react'
+import { authApi } from '../api/auth-api'
+import { setAuthFailureHandler } from '@/lib/api/axios'
+import { safeInternalPath } from '@/lib/security/url'
+import { toast } from '@/components/ui/toaster'
+import type { LoginRequest } from '../types'
 
-  // Get current user
-  const { data: user, isLoading, error } = useQuery({
-    queryKey: ['currentUser'],
+export const AUTH_QUERY_KEY = ['currentUser'] as const
+
+export interface UseAuthOptions {
+  /** Set false on public auth pages to avoid probing /auth/me on mount */
+  enabled?: boolean
+}
+
+export const useAuth = (options: UseAuthOptions = {}) => {
+  const { enabled = true } = options
+  const queryClient = useQueryClient()
+  const router = useRouter()
+
+  // Ensure permanent refresh failure always wipes cached user data
+  useEffect(() => {
+    setAuthFailureHandler(() => {
+      queryClient.clear()
+    })
+    return () => setAuthFailureHandler(null)
+  }, [queryClient])
+
+  const {
+    data: user,
+    isLoading,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: AUTH_QUERY_KEY,
     queryFn: authApi.getCurrentUser,
+    enabled,
     retry: false,
-    staleTime: 5 * 60 * 1000, // 5 minutes
-  });
+    staleTime: 5 * 60 * 1000,
+  })
 
-  // Register mutation
   const registerMutation = useMutation({
     mutationFn: authApi.register,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['currentUser'] });
-    },
-  });
+  })
 
-  // Login mutation
   const loginMutation = useMutation({
-    mutationFn: authApi.login,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['currentUser'] });
-      router.push('/dashboard');
+    mutationFn: ({
+      credentials,
+    }: {
+      credentials: LoginRequest
+      returnUrl?: string | null
+    }) => authApi.login(credentials),
+    onSuccess: (data, variables) => {
+      queryClient.setQueryData(AUTH_QUERY_KEY, data.user)
+      router.push(safeInternalPath(variables.returnUrl, '/dashboard'))
     },
-  });
+  })
 
-  // Logout mutation
   const logoutMutation = useMutation({
     mutationFn: authApi.logout,
-    onSuccess: () => {
-      queryClient.setQueryData(['currentUser'], null);
-      router.push('/auth/sign-in');
+    onSettled: () => {
+      // Clear ALL cached queries so no previous user's data can leak
+      queryClient.clear()
+      toast.success('Signed out')
+      router.push('/auth/sign-in')
     },
-  });
+  })
 
-  // Verify email mutation
+  const logoutAllMutation = useMutation({
+    mutationFn: authApi.logoutAll,
+    onSettled: () => {
+      queryClient.clear()
+      toast.success('Signed out of all devices')
+      router.push('/auth/sign-in')
+    },
+  })
+
   const verifyEmailMutation = useMutation({
     mutationFn: authApi.verifyEmail,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['currentUser'] });
+      queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY })
     },
-  });
+  })
 
-  // Forgot password mutation
+  const resendVerificationMutation = useMutation({
+    mutationFn: authApi.resendVerification,
+  })
+
   const forgotPasswordMutation = useMutation({
     mutationFn: authApi.forgotPassword,
-  });
+  })
 
-  // Reset password mutation
   const resetPasswordMutation = useMutation({
     mutationFn: authApi.resetPassword,
-  });
+  })
 
-  // Change password mutation
   const changePasswordMutation = useMutation({
     mutationFn: authApi.changePassword,
-  });
+  })
 
   return {
     user,
-    isLoading,
-    isAuthenticated: !!user,
+    isLoading: enabled ? isLoading : false,
+    isAuthenticated: Boolean(user),
     error,
+    refetchUser: refetch,
     register: registerMutation.mutateAsync,
     registerMutation,
-    login: loginMutation.mutateAsync,
+    login: (credentials: LoginRequest, returnUrl?: string | null) =>
+      loginMutation.mutateAsync({ credentials, returnUrl }),
     loginMutation,
     logout: logoutMutation.mutateAsync,
     logoutMutation,
+    logoutAll: logoutAllMutation.mutateAsync,
+    logoutAllMutation,
     verifyEmail: verifyEmailMutation.mutateAsync,
     verifyEmailMutation,
+    resendVerification: resendVerificationMutation.mutateAsync,
+    resendVerificationMutation,
     forgotPassword: forgotPasswordMutation.mutateAsync,
     forgotPasswordMutation,
     resetPassword: resetPasswordMutation.mutateAsync,
     resetPasswordMutation,
     changePassword: changePasswordMutation.mutateAsync,
     changePasswordMutation,
-  };
-};
+  }
+}
 
-// Separate hook for password change to use in settings
 export const useChangePassword = () => {
-  const changePasswordMutation = useMutation({
+  return useMutation({
     mutationFn: authApi.changePassword,
-  });
-
-  return changePasswordMutation;
-};
+  })
+}

@@ -75,3 +75,57 @@ export interface PendingInvite {
 export interface TodayCountResponse {
   count: number;
 }
+
+export interface MeetingRoomPermissions {
+  allowScreenShare: boolean;
+  allowChat: boolean;
+  allowUnmute: boolean;
+}
+
+export interface LiveKitTokenResponse {
+  token: string;
+  roomName: string;
+  livekitUrl: string;
+  role: 'host' | 'participant';
+  expiresIn: string;
+  permissions?: MeetingRoomPermissions;
+}
+
+export interface MeetingChatMessage {
+  id: string;
+  meetingId?: string;
+  userId: string;
+  userName?: string;
+  sender?: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    profileImage?: string | null;
+  };
+  user?: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    profileImage?: string | null;
+  };
+  message: string;
+  createdAt?: string;
+  timestamp?: string;
+  clientTempId?: string;
+  pending?: boolean;
+}
+
+export interface MeetingParticipantLiveStatus {
+  userId: string;
+  isHandRaised: boolean;
+  isMuted: boolean;
+  isCameraOff: boolean;
+  joinedAt?: string | null;
+  leftAt?: string | null;
+  user?: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    profileImage?: string | null;
+  };
+}

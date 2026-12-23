@@ -1,24 +1,23 @@
 /**
  * Password validation constants
  * MUST match backend requirements in /backend/src/auth/validators/password.validator.ts
- * 
- * Single source of truth for password requirements in the frontend
+ *
+ * Accepts any standard non-whitespace special character (not just @$!%*?&).
  */
 export const PASSWORD_REQUIREMENTS = {
   minLength: 8,
   maxLength: 100,
-  pattern: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]+$/,
-  description: 'Password must contain at least one lowercase letter, one uppercase letter, one number, and one special character (@$!%*?&)',
-} as const;
+  pattern: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9\s])\S+$/,
+  description:
+    'Password must be 8–100 characters with at least one lowercase letter, one uppercase letter, one number, and one special character (no spaces).',
+} as const
 
-/**
- * React Hook Form validation rules for password fields
- * Use this in register() calls for consistent validation
- * 
- * @example
- * const { register } = useForm();
- * <input {...register('password', PASSWORD_VALIDATION_RULES)} />
- */
+export interface PasswordRuleCheck {
+  id: string
+  label: string
+  passed: boolean
+}
+
 export const PASSWORD_VALIDATION_RULES = {
   required: 'Password is required',
   minLength: {
@@ -33,114 +32,98 @@ export const PASSWORD_VALIDATION_RULES = {
     value: PASSWORD_REQUIREMENTS.pattern,
     message: PASSWORD_REQUIREMENTS.description,
   },
-} as const;
+} as const
 
-/**
- * Validates password strength on the client side
- * Returns true if password meets all requirements
- */
 export function validatePasswordStrength(password: string): boolean {
-  if (!password || typeof password !== 'string') {
-    return false;
-  }
-
+  if (!password || typeof password !== 'string') return false
   if (
     password.length < PASSWORD_REQUIREMENTS.minLength ||
     password.length > PASSWORD_REQUIREMENTS.maxLength
   ) {
-    return false;
+    return false
   }
-
-  return PASSWORD_REQUIREMENTS.pattern.test(password);
+  return PASSWORD_REQUIREMENTS.pattern.test(password)
 }
 
-/**
- * Returns detailed validation result with specific failure reasons
- * Useful for showing real-time feedback to users
- */
+export function getPasswordRuleChecks(password: string): PasswordRuleCheck[] {
+  const value = password ?? ''
+  return [
+    {
+      id: 'length',
+      label: `At least ${PASSWORD_REQUIREMENTS.minLength} characters`,
+      passed:
+        value.length >= PASSWORD_REQUIREMENTS.minLength &&
+        value.length <= PASSWORD_REQUIREMENTS.maxLength,
+    },
+    {
+      id: 'lowercase',
+      label: 'One lowercase letter (a–z)',
+      passed: /[a-z]/.test(value),
+    },
+    {
+      id: 'uppercase',
+      label: 'One uppercase letter (A–Z)',
+      passed: /[A-Z]/.test(value),
+    },
+    {
+      id: 'number',
+      label: 'One number (0–9)',
+      passed: /\d/.test(value),
+    },
+    {
+      id: 'special',
+      label: 'One special character (e.g. ! @ # $ % & *)',
+      passed: /[^A-Za-z0-9\s]/.test(value),
+    },
+    {
+      id: 'no-spaces',
+      label: 'No spaces',
+      passed: value.length > 0 && !/\s/.test(value),
+    },
+  ]
+}
+
 export function validatePasswordWithDetails(password: string): {
-  isValid: boolean;
-  errors: string[];
+  isValid: boolean
+  errors: string[]
 } {
-  const errors: string[] = [];
-
   if (!password || typeof password !== 'string') {
-    return { isValid: false, errors: ['Password is required'] };
+    return { isValid: false, errors: ['Password is required'] }
   }
 
-  if (password.length < PASSWORD_REQUIREMENTS.minLength) {
-    errors.push(`Must be at least ${PASSWORD_REQUIREMENTS.minLength} characters long`);
-  }
+  const checks = getPasswordRuleChecks(password)
+  const errors = checks.filter((c) => !c.passed).map((c) => c.label)
 
   if (password.length > PASSWORD_REQUIREMENTS.maxLength) {
-    errors.push(`Must not exceed ${PASSWORD_REQUIREMENTS.maxLength} characters`);
-  }
-
-  if (!/(?=.*[a-z])/.test(password)) {
-    errors.push('Must contain at least one lowercase letter');
-  }
-
-  if (!/(?=.*[A-Z])/.test(password)) {
-    errors.push('Must contain at least one uppercase letter');
-  }
-
-  if (!/(?=.*\d)/.test(password)) {
-    errors.push('Must contain at least one number');
-  }
-
-  if (!/(?=.*[@$!%*?&])/.test(password)) {
-    errors.push('Must contain at least one special character (@$!%*?&)');
-  }
-
-  if (!/^[A-Za-z\d@$!%*?&]+$/.test(password)) {
-    errors.push('Contains invalid characters. Only letters, numbers, and @$!%*?& are allowed');
+    errors.push(`Must not exceed ${PASSWORD_REQUIREMENTS.maxLength} characters`)
   }
 
   return {
     isValid: errors.length === 0,
     errors,
-  };
+  }
 }
 
-/**
- * Password strength indicator
- * Returns a strength level and color for UI feedback
- */
 export function getPasswordStrength(password: string): {
-  level: 'weak' | 'medium' | 'strong' | 'very-strong';
-  score: number;
-  color: string;
+  level: 'empty' | 'weak' | 'fair' | 'good' | 'strong'
+  score: number
+  label: string
 } {
   if (!password) {
-    return { level: 'weak', score: 0, color: 'gray' };
+    return { level: 'empty', score: 0, label: '' }
   }
 
-  let score = 0;
+  let score = 0
+  if (password.length >= PASSWORD_REQUIREMENTS.minLength) score += 1
+  if (password.length >= 12) score += 1
+  if (/[a-z]/.test(password)) score += 1
+  if (/[A-Z]/.test(password)) score += 1
+  if (/\d/.test(password)) score += 1
+  if (/[^A-Za-z0-9\s]/.test(password)) score += 1
+  if (/\s/.test(password)) score = Math.max(1, score - 2)
 
-  // Length score
-  if (password.length >= PASSWORD_REQUIREMENTS.minLength) score += 1;
-  if (password.length >= 12) score += 1;
-  if (password.length >= 16) score += 1;
-
-  // Character variety score
-  if (/(?=.*[a-z])/.test(password)) score += 1;
-  if (/(?=.*[A-Z])/.test(password)) score += 1;
-  if (/(?=.*\d)/.test(password)) score += 1;
-  if (/(?=.*[@$!%*?&])/.test(password)) score += 1;
-
-  // Complexity bonus
-  if (password.length >= 12 && /(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])/.test(password)) {
-    score += 1;
-  }
-
-  // Map score to level
-  if (score <= 3) {
-    return { level: 'weak', score, color: 'red' };
-  } else if (score <= 5) {
-    return { level: 'medium', score, color: 'orange' };
-  } else if (score <= 7) {
-    return { level: 'strong', score, color: 'yellow' };
-  } else {
-    return { level: 'very-strong', score, color: 'green' };
-  }
+  if (score <= 2) return { level: 'weak', score: 1, label: 'Weak' }
+  if (score <= 4) return { level: 'fair', score: 2, label: 'Fair' }
+  if (score === 5) return { level: 'good', score: 3, label: 'Good' }
+  return { level: 'strong', score: 4, label: 'Strong' }
 }

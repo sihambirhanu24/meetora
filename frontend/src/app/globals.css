@@ -2,24 +2,379 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --foreground-rgb: 0, 0, 0;
-  --background-start-rgb: 214, 219, 220;
-  --background-end-rgb: 255, 255, 255;
-}
-
-body {
-  color: rgb(var(--foreground-rgb));
-  background: linear-gradient(
-      to bottom,
-      transparent,
-      rgb(var(--background-end-rgb))
-    )
-    rgb(var(--background-start-rgb));
-}
+/* ==========================================================================
+ * Meetora Official Visual Identity Design System
+ * Palette:
+ *   Midnight Navy : #0A1931  (217 66% 11%)
+ *   Deep Blue     : #1A3D63  (211 58% 25%)
+ *   Ocean Blue    : #4A7FA7  (206 39% 47%)
+ *   Ice Blue      : #B3CFE5  (206 49% 80%)
+ *   Cloud White   : #F6FAFD  (206 58% 98%)
+ *
+ * Dark theme (.dark) is the primary showcase; Light theme uses blue-tinted
+ * layered Ice/Cloud surfaces paired with Deep Blue / Midnight Navy navigation.
+ * ========================================================================== */
 
 @layer base {
+  :root {
+    color-scheme: light;
+
+      --font-inter: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-jetbrains-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+
+    /* Official named brand palette */
+    --midnight-navy: 217 66% 11%;         /* #0A1931 */
+    --deep-blue: 211 58% 25%;             /* #1A3D63 */
+    --ocean-blue: 206 39% 47%;            /* #4A7FA7 */
+    --ice-blue: 206 49% 80%;              /* #B3CFE5 */
+    --cloud-white: 206 58% 98%;           /* #F6FAFD */
+
+    /* Brand anchors (for bg-navy, bg-navy-elevated, sidebar rail) */
+    --brand-navy: 217 66% 11%;            /* #0A1931 */
+    --brand-navy-elevated: 211 58% 25%;   /* #1A3D63 */
+
+    /* Layered blue-tinted light surfaces (never plain flat white everywhere) */
+    --bg-canvas: 207 49% 91%;             /* #DDE9F4 — atmospheric Ice tint */
+    --bg-surface: 207 52% 96%;            /* #EDF4FA — soft blue-cloud card */
+    --bg-surface-muted: 207 45% 88%;      /* #D1E2F0 — recessed Ice surface */
+    --bg-surface-elevated: 206 58% 98%;   /* #F6FAFD — Cloud White highlight */
+
+    /* Subtle Ice-Blue borders */
+    --border-subtle: 207 38% 80%;         /* #B6CCE0 */
+    --border-strong: 208 35% 68%;         /* #92B0CB */
+
+    /* Typography (WCAG 2.1 AA/AAA verified on Ice/Cloud surfaces) */
+    --text-primary: 217 66% 11%;          /* #0A1931 — Midnight Navy */
+    --text-secondary: 211 50% 28%;        /* #24476B — Deep Blue body */
+    --text-muted: 210 35% 36%;            /* #3C5D7D — Muted navy caption */
+
+    /* Primary & Accent (Ocean Blue + accessible Deep-Ocean interactive fill) */
+    --primary: 206 47% 39%;               /* #346890 (5.67:1 with Cloud White) */
+    --primary-hover: 211 58% 25%;         /* #1A3D63 — Deep Blue hover */
+    --primary-foreground: 206 58% 98%;    /* #F6FAFD — Cloud White */
+
+    --accent: 206 39% 47%;                /* #4A7FA7 — Official Ocean Blue */
+    --accent-foreground: 206 58% 98%;     /* #F6FAFD */
+    --accent-soft: 206 49% 85%;           /* #C5DCEF — Ice Blue tint */
+    --accent-soft-foreground: 217 66% 11%;/* #0A1931 — Midnight Navy */
+
+    /* Status colors (restrained, harmonious with navy/blue) */
+    --status-success: 164 62% 36%;
+    --status-success-soft: 160 48% 88%;
+    --status-success-foreground: 166 72% 18%;
+
+    --status-warning: 36 88% 46%;
+    --status-warning-soft: 42 84% 89%;
+    --status-warning-foreground: 30 90% 22%;
+
+    --status-danger: 355 72% 52%;
+    --status-danger-hover: 355 74% 43%;
+    --status-danger-soft: 355 70% 92%;
+    --status-danger-foreground: 355 72% 30%;
+
+    --status-info: 206 39% 47%;           /* Ocean Blue */
+    --status-info-soft: 206 49% 87%;      /* Ice Blue tint */
+    --status-info-foreground: 211 58% 25%;/* Deep Blue */
+
+    /* Focus ring */
+    --ring: 206 39% 47%;                  /* Ocean Blue #4A7FA7 */
+
+    /* Official palette gradients (verified contrast with Cloud White text) */
+    --brand-gradient: linear-gradient(
+      135deg,
+      #0A1931 0%,
+      #143052 55%,
+      #1A3D63 100%
+    );
+    --accent-gradient: linear-gradient(
+      135deg,
+      #1A3D63 0%,
+      #2E5F87 55%,
+      #4A7FA7 100%
+    );
+    --surface-glow: radial-gradient(
+      ellipse 80% 55% at 50% -10%,
+      hsl(206 49% 80% / 0.55) 0%,
+      transparent 70%
+    );
+
+    /* Radii */
+    --radius-xs: 4px;
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 10px;
+    --radius-xl: 12px;
+    --radius-2xl: 16px;
+
+    /* Refined navy-tinted shadows */
+    --shadow-xs: 0 1px 2px 0 rgb(10 25 49 / 0.06);
+    --shadow-sm: 0 2px 6px -1px rgb(10 25 49 / 0.09), 0 1px 2px -1px rgb(10 25 49 / 0.05);
+    --shadow-md: 0 8px 20px -4px rgb(10 25 49 / 0.13), 0 2px 6px -2px rgb(10 25 49 / 0.06);
+    --shadow-lg: 0 16px 36px -8px rgb(10 25 49 / 0.18), 0 4px 10px -4px rgb(10 25 49 / 0.08);
+    --shadow-xl: 0 28px 56px -12px rgb(10 25 49 / 0.26);
+    --shadow-glow: 0 0 0 1px hsl(206 39% 47% / 0.35), 0 10px 28px -8px hsl(206 39% 47% / 0.42);
+
+    /* Shell layout dimensions */
+    --sidebar-width: 248px;
+    --sidebar-width-collapsed: 72px;
+    --header-height: 64px;
+
+    /* Skeleton shimmer */
+    --skeleton-base: hsl(207 42% 84%);
+    --skeleton-shine: hsl(206 54% 93%);
+  }
+
+  .dark {
+    color-scheme: dark;
+
+    /* Official named brand palette */
+    --midnight-navy: 217 66% 11%;         /* #0A1931 */
+    --deep-blue: 211 58% 25%;             /* #1A3D63 */
+    --ocean-blue: 206 39% 47%;            /* #4A7FA7 */
+    --ice-blue: 206 49% 80%;              /* #B3CFE5 */
+    --cloud-white: 206 58% 98%;           /* #F6FAFD */
+
+    /* Brand anchors */
+    --brand-navy: 217 66% 11%;            /* #0A1931 */
+    --brand-navy-elevated: 211 58% 25%;   /* #1A3D63 */
+
+    /* Rich layered Midnight Navy -> Deep Blue surfaces */
+    --bg-canvas: 217 66% 11%;             /* #0A1931 — Midnight Navy */
+    --bg-surface: 214 60% 17%;            /* #112746 — Layered Navy card */
+    --bg-surface-muted: 211 58% 22%;      /* #173659 — Recessed Deep Blue */
+    --bg-surface-elevated: 211 58% 25%;   /* #1A3D63 — Official Deep Blue */
+
+    /* Delicate Ice-Blue translucent borders */
+    --border-subtle: 208 42% 31%;         /* #2E5272 — crisp subtle navy edge */
+    --border-strong: 206 39% 47%;         /* #4A7FA7 — Official Ocean Blue */
+
+    /* Typography (WCAG 2.1 AA/AAA verified on #0A1931 & #1A3D63) */
+    --text-primary: 206 58% 98%;          /* #F6FAFD — Cloud White (16.7:1) */
+    --text-secondary: 206 49% 80%;        /* #B3CFE5 — Ice Blue (10.8:1 / 6.9:1) */
+    --text-muted: 206 38% 68%;            /* #8EB1CC — Muted Ice (7.8:1 / 4.9:1) */
+
+    /* Primary & Accent */
+    --primary: 206 47% 41%;               /* #376E99 — Ocean-Deep interactive (5.1:1 w/ Cloud) */
+    --primary-hover: 206 39% 47%;         /* #4A7FA7 — Official Ocean Blue */
+    --primary-foreground: 206 58% 98%;    /* #F6FAFD — Cloud White */
+
+    --accent: 206 49% 80%;                /* #B3CFE5 — Ice Blue highlight */
+    --accent-foreground: 217 66% 11%;     /* #0A1931 — Midnight Navy */
+    --accent-soft: 211 58% 25%;           /* #1A3D63 — Deep Blue soft fill */
+    --accent-soft-foreground: 206 49% 86%;/* #C8DFEF — Bright Ice text */
+
+    /* Status colors (tuned for Midnight Navy harmony) */
+    --status-success: 162 64% 52%;
+    --status-success-soft: 166 56% 16%;
+    --status-success-foreground: 158 68% 78%;
+
+    --status-warning: 38 88% 58%;
+    --status-warning-soft: 34 62% 17%;
+    --status-warning-foreground: 43 92% 78%;
+
+    --status-danger: 355 78% 64%;
+    --status-danger-hover: 355 72% 54%;
+    --status-danger-soft: 355 52% 19%;
+    --status-danger-foreground: 355 86% 84%;
+
+    --status-info: 206 49% 76%;
+    --status-info-soft: 211 58% 24%;
+    --status-info-foreground: 206 54% 86%;
+
+    /* Focus ring */
+    --ring: 206 49% 80%;                  /* Ice Blue #B3CFE5 */
+
+    /* Official palette gradients (verified contrast with Cloud White text) */
+    --brand-gradient: linear-gradient(
+      135deg,
+      #0A1931 0%,
+      #143052 55%,
+      #1A3D63 100%
+    );
+    --accent-gradient: linear-gradient(
+      135deg,
+      #1A3D63 0%,
+      #2E5F87 55%,
+      #4A7FA7 100%
+    );
+    --surface-glow: radial-gradient(
+      ellipse 80% 55% at 50% -10%,
+      hsl(206 39% 47% / 0.28) 0%,
+      transparent 70%
+    );
+
+    /* Deep atmospheric navy shadows */
+    --shadow-xs: 0 1px 2px 0 rgb(4 10 22 / 0.45);
+    --shadow-sm: 0 2px 8px -1px rgb(4 10 22 / 0.52), 0 1px 2px -1px rgb(4 10 22 / 0.35);
+    --shadow-md: 0 10px 24px -6px rgb(4 10 22 / 0.6), 0 2px 6px -2px rgb(4 10 22 / 0.4);
+    --shadow-lg: 0 18px 40px -10px rgb(4 10 22 / 0.68), 0 4px 10px -4px rgb(4 10 22 / 0.48);
+    --shadow-xl: 0 28px 64px -14px rgb(4 10 22 / 0.78);
+    --shadow-glow: 0 0 0 1px hsl(206 49% 80% / 0.28), 0 12px 32px -8px hsl(206 39% 47% / 0.5);
+
+    /* Skeleton shimmer */
+    --skeleton-base: hsl(214 55% 18%);
+    --skeleton-shine: hsl(211 54% 25%);
+  }
+
+  * {
+    @apply border-subtle;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
   body {
-    @apply bg-white text-gray-900;
+    @apply bg-canvas text-ink-primary font-sans antialiased;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    background-image:
+      radial-gradient(ellipse 90% 50% at 15% -10%, hsl(var(--ice-blue) / 0.35), transparent 60%),
+      radial-gradient(ellipse 70% 45% at 90% 10%, hsl(var(--ocean-blue) / 0.14), transparent 55%);
+    background-attachment: fixed;
+  }
+
+  .dark body {
+    background-image:
+      radial-gradient(ellipse 85% 50% at 18% -12%, hsl(var(--deep-blue) / 0.65), transparent 60%),
+      radial-gradient(ellipse 65% 45% at 88% 8%, hsl(var(--ocean-blue) / 0.22), transparent 55%),
+      radial-gradient(ellipse 70% 45% at 50% 105%, hsl(var(--deep-blue) / 0.45), transparent 60%);
+    background-attachment: fixed;
+  }
+
+  /* Consistent accessible focus ring */
+  :focus-visible {
+    @apply outline-none ring-2 ring-ring/50 ring-offset-2 ring-offset-canvas;
+  }
+
+  /* Selection highlight */
+  ::selection {
+    background-color: hsl(var(--ocean-blue) / 0.32);
+    color: hsl(var(--text-primary));
+  }
+}
+
+@layer components {
+  /* Typography system */
+  .text-display {
+    @apply text-4xl sm:text-5xl font-bold tracking-[-0.03em] leading-[1.08] text-ink-primary;
+  }
+
+  .text-page-title {
+    @apply text-2xl sm:text-[28px] font-semibold tracking-[-0.02em] leading-[1.25] text-ink-primary;
+  }
+
+  .text-section-title {
+    @apply text-lg font-semibold tracking-[-0.015em] leading-[1.35] text-ink-primary;
+  }
+
+  .text-card-title {
+    @apply text-[15px] font-semibold tracking-[-0.01em] leading-[1.4] text-ink-primary;
+  }
+
+  .text-body {
+    @apply text-sm font-normal leading-[1.55] text-ink-primary;
+  }
+
+  .text-body-sm {
+    @apply text-[13px] font-normal leading-[1.5] text-ink-secondary;
+  }
+
+  .text-caption {
+    @apply text-xs font-medium leading-[1.4] text-ink-muted;
+  }
+
+  .text-micro {
+    @apply text-[11px] font-semibold tracking-[0.02em] leading-[1.2];
+  }
+
+  /* Surface shimmer for loading skeletons */
+  .skeleton-shimmer {
+    background-image: linear-gradient(
+      90deg,
+      var(--skeleton-base) 0%,
+      var(--skeleton-shine) 50%,
+      var(--skeleton-base) 100%
+    );
+    background-size: 200% 100%;
+    @apply animate-skeleton-shimmer;
+  }
+
+  /* Glass translucent header/toolbar surface */
+  .surface-glass {
+    background-color: hsl(var(--bg-surface) / 0.78);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+
+  /* Official Meetora Deep-Navy Glass Sidebar Surface */
+  .surface-nav-rail {
+    background: linear-gradient(180deg, #0A1931 0%, #102646 58%, #1A3D63 100%);
+    box-shadow: 12px 0 36px -28px rgba(10, 25, 49, 0.75);
+  }
+
+  /* Official Meetora Hero Showcase Surface (Midnight Navy -> Deep Blue -> Ocean Glow) */
+  .surface-navy-hero {
+    background:
+      radial-gradient(ellipse 75% 65% at 82% 12%, rgb(74 127 167 / 0.34), transparent 62%),
+      radial-gradient(ellipse 60% 55% at 18% 92%, rgb(179 207 229 / 0.14), transparent 62%),
+      linear-gradient(135deg, #0A1931 0%, #11294A 52%, #1A3D63 100%);
+  }
+}
+
+/* Global reduced-motion respect */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .skeleton-shimmer {
+    animation: none;
+    background: var(--skeleton-base);
+  }
+}
+
+/* Subtle custom scrollbars for panels & sidebars */
+@layer utilities {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border-strong)) transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background-color: hsl(var(--border-strong));
+    border-radius: 9999px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+    background-color: hsl(var(--ocean-blue));
+  }
+
+  /* Screen reader only - hides content visually but keeps it accessible */
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
   }
 }

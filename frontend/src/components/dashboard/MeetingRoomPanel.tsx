@@ -54,7 +54,7 @@ export function MeetingRoomPanel() {
               </div>
             </div>
             <p className="text-xs text-[#64748B] mt-1">
-              {user?.firstName}'s Room • ID: {roomId}
+              {user?.firstName}&apos;s Room • ID: {roomId}
             </p>
           </div>
         </div>

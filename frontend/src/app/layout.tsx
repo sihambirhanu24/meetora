@@ -1,13 +1,14 @@
 import type { Metadata } from 'next'
-// import { Inter } from 'next/font/google'
 import './globals.css'
 import { Providers } from './providers'
 
-// const inter = Inter({ subsets: ['latin'] })
-
 export const metadata: Metadata = {
-  title: 'Meetora - Professional Video Conferencing',
-  description: 'A production-oriented SaaS communication and video-conferencing platform',
+  title: {
+    default: 'Meetora — Calm, Modern Video Collaboration',
+    template: '%s | Meetora',
+  },
+  description:
+    'Professional video conferencing, unified workspaces, and persistent messaging built with calm precision.',
 }
 
 export default function RootLayout({
@@ -16,8 +17,12 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en">
-      <body className="font-sans">
+    <html
+      lang="en"
+      suppressHydrationWarning
+      className="scroll-smooth"
+    >
+      <body className="min-h-screen bg-canvas font-sans text-ink-primary antialiased">
         <Providers>{children}</Providers>
       </body>
     </html>
