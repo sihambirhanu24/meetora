@@ -188,12 +188,10 @@
 
 ---
 
-## Journey 17 — User Accesses Meeting History & Recordings *(History: P0 / Recordings: P1 — D4)*
+## Journey 17 — User Accesses Meeting History & Makes a Local Recording *(D4)*
 1. User opens `/meetings` → **Previous** tab (with date/search filters and pagination). *(Available in P0.)*
-2. Clicking a past meeting opens details: title, duration, participants, and chat recap. *(Recordings UI/links are **hidden in P0** per D4.)*
-3. *(P1)* User opens `/recordings`:
-   - Grid/list of recordings user hosted or has workspace/participant access to (never showing `deleted` rows or leaking `shareToken` to non-owners).
-   - Host can play recording (short-lived presigned URL from Cloudflare R2 or AWS S3), toggle visibility, generate/copy/revoke share link (`crypto.randomBytes(32)`), edit title/description, or soft-delete (30-day purge retention).
-4. *(P1)* External viewer opens `/recordings/shared/[token]` → views player via public `GET /api/recordings/shared/:token`.
-- **Missing steps today:** `/recordings` route is 404; no LiveKit Egress or object storage backend; `BigInt` JSON hazard on `fileSize`; weak `shareToken` leaked via `sanitizeRecording()`.
-- **Edge cases:** Recording still `processing` or `failed` (show accurate status badge + retry/delete); revoked share link (`404`); deleted recording accessed via old link (`404`); large file size serialized as string/number (never `BigInt`).
+2. During an active meeting, the host selects **Record locally** and chooses the Meetora browser tab in the browser capture prompt.
+3. The host sees a recording indicator and elapsed time; other participants receive a notice that the host is recording locally.
+4. When the host stops recording or leaves, the browser finalizes the media. Meetora offers a download only after a non-empty file exists.
+5. The host downloads the file. It is not uploaded or automatically saved in the cloud and remains in the current page only until downloaded.
+- **Edge cases:** Unsupported browser/codecs, denied permissions, unavailable tab or microphone audio, interrupted capture, empty output, and exit during a pending permission prompt are reported; no download is offered unless finalization succeeds.

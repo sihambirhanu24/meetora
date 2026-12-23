@@ -13,7 +13,7 @@
 | **D1** | Uncommitted Working Tree | Inspect and preserve all 18 original outstanding files (12 modified + 6 untracked); recommend safe branch + split-commit backup strategy (no commits made yet). | Retains valuable Task 4 (password validator), Task 5 (`AccountStatus` enum), Google sign-up enablement, and Axios refresh interceptor without risking data loss. | Avoids silently dropping security fixes (unified password rules, enum typing) or committing inaccurate draft docs as authoritative truth. | **Pre-Phase 0** (Git hygiene before edits) |
 | **D2** | Cross-Domain Cookies & Deployment | Frontend at `https://app.<custom-domain>` (Vercel); Backend at `https://api.<custom-domain>` (Render); `HttpOnly`, `Secure`, `SameSite=Lax` cookies; exact-origin CORS with `credentials: true`; CSRF protection on state-changing requests. Separate local dev config (`localhost:3002` ↔ `localhost:3001/api`). | Same-site subdomains eliminate third-party cookie blocking in Safari ITP, Brave, and strict browsers while keeping Vercel + Render simplicity (no proxy bottleneck). | Strong XSS/CSRF posture (`HttpOnly` + `Secure` + `SameSite=Lax` + Origin/CSRF validation + exact-origin allowlist with zero `localhost` in production). | **P0** (backend cookie/CSRF/CORS config) & **Phase 3** (production DNS/TLS rollout) |
 | **D3** | Real-Time Messaging & In-Meeting Sync | **Socket.IO** for real-time delivery, **REST** for message persistence & history, **PostgreSQL** for durable storage, **LiveKit** for audio/video/screen-share media & participant connectivity. Every socket connection authenticated; every meeting/workspace event authorized. | Clean separation of concerns: durable ordered history via REST/SQL, low-latency fanout via Socket.IO, battle-tested WebRTC media via LiveKit; avoids mixing persistence into WebRTC data channels. | Fixes hardcoded WS JWT secret fallback; prevents unauthenticated/cross-room eavesdropping, payload spoofing, and room hijacking via strict per-event authorization & DTO validation. | **P0** (hardened in-meeting Socket.IO) & **P1** (DM/group/channel Socket.IO delivery) |
-| **D4** | Recordings Scope & Storage | **Hide** recording functionality in P0. Implement in **P1** using **LiveKit Egress** + **S3-compatible object storage** (evaluating **Cloudflare R2** vs **AWS S3**). | Avoids shipping fake/metadata-only UI in P0; defers infra cost & compliance complexity until core meetings are rock-solid. | Replaces weak `Math.random()` share token & `shareToken` leakage; enforces owner/workspace/participant access checks, short-lived presigned playback URLs, and defined retention/deletion policies. | **P0** (hide links/routes) & **P1** (full Egress + storage + UI) |
+| **D4** | Recording Scope & Storage | **Browser-local recording only.** The host may capture the Meetora browser tab and browser-permitted audio with `MediaRecorder`, then download the completed file. Recordings are never uploaded or stored by Meetora. No LiveKit Egress or object storage. | Preserves useful meeting recording without adding paid infrastructure, external storage, or recording backend complexity. | Browser permission is required; other participants receive a LiveKit status notice. The host controls the local file and is responsible for obtaining any legally required consent. | **Current** |
 | **D5** | Email Verification Gating | **Soft verification gating:** Allow `UNVERIFIED` accounts to log in and use safe read/personal features, while restricting sensitive/external-facing actions until verified. Enforce restrictions strictly in **backend guards/services** (not UI-only). | Reduces onboarding friction while protecting platform reputation, spam abuse, and unauthorized external outreach. | Prevents unverified accounts from spamming meeting/workspace email invites, creating public links, or participating in risky outbound actions; eliminates UI-bypass risk. | **P0** (backend guard + enum usage + resend flow + UI banner) |
 | **D6** | Theming (Light & Dark) | Implement **both Light and Dark themes in P0** using shared semantic CSS variables/tokens, `next-themes` preference persistence, and system theme default. Zero duplicate theme-specific components. | Building tokens right from day 1 avoids expensive retrofitting later and satisfies modern SaaS user expectations immediately. | Zero security risk; prevents contrast regressions when validated against WCAG 2.1 AA in both themes. | **P0** (Phase 1 design system) |
 | **D7** | Public Marketing Landing Page | Build the public marketing landing page on **`/` in P0** (intro, features, security highlights, clear CTAs, responsive design), linking directly to real authentication routes. | Establishes a credible, product-first SaaS entry point instead of dropping visitors straight onto a login form or spinner. | Public route must expose zero sensitive backend data and use only internal safe links; CSP applies equally. | **P0** (Phase 2) |
@@ -135,30 +135,14 @@
 
 ---
 
-### D4 — Recordings Strategy (P0 Hidden → P1 LiveKit Egress + S3-Compatible)
+### D4 — Browser-Local Recording (No Cloud Storage)
 
-- **P0 Behavior:**
-  - Hide `/recordings` from sidebar, dashboard, mobile nav, and search UI.
-  - Keep existing backend `RecordingsModule` code intact (fix its P0 security flaws: `Math.random()` token → `crypto.randomBytes(32)`, strip `shareToken` for non-owners, filter `deleted`, avoid `BigInt` JSON crash) OR disable public creation until P1 infra is wired.
-  - Zero fake storage widgets (`2.4 GB / 5 GB` removed).
-- **P1 Architecture:**
-  - Trigger: Host calls `POST /api/recordings/start` → backend calls LiveKit `EgressClient.startRoomCompositeEgress()` outputting MP4 to S3-compatible bucket.
-  - Completion: LiveKit sends signed webhook → `POST /api/livekit/webhook` verified with `WebhookReceiver` → updates `Recording` (`status: available`, `storageKey`, `duration`, `fileSize`).
-  - Playback: Authenticated user calls `GET /api/recordings/:id/playback-url` → backend verifies authorization → returns short-lived presigned GET URL (`15 min` TTL). Never expose raw bucket URLs publicly.
-- **Storage Evaluation — Cloudflare R2 vs AWS S3:**
-
-| Criterion | Cloudflare R2 | AWS S3 |
-|---|---|---|
-| **Egress Cost** | **$0 egress fees** (major win for video replay) | Per-GB egress fees (scales up fast for video) |
-| **API Compatibility** | S3-compatible (`@aws-sdk/client-s3` + presigned URLs + LiveKit Egress S3 output) | Native standard |
-| **Ecosystem / Lifecycle** | Lifecycle rules supported; simpler pricing | Richest lifecycle tiers (IA/Glacier), KMS, enterprise compliance |
-| **Recommendation** | **Strong default candidate for Meetora SaaS** (cost-predictable video playback) | Choose if AWS enterprise/compliance residency is required |
-
-- **Authorization Matrix (P1):**
-  - **Host:** Start/stop recording, view, play, edit title/description, generate/revoke share link, soft-delete.
-  - **Meeting Participant (registered) & Workspace Member (if workspace meeting):** View & play (read-only); **cannot** see `shareToken`, generate share link, edit, or delete.
-  - **External Viewer (`shareToken`):** View metadata & play **only** when `isPublic === true` OR valid active `shareToken` matches (and `status === 'available'`). Revoking sets `shareToken = null` immediately.
-  - **Soft Delete & Retention:** Deleted recordings return `404` immediately (`status = 'deleted'`), scheduled job permanently purges object from storage after **30-day** grace window. Default retention policy for failed/abandoned Egress records: clean up after **7 days**. Configurable max recording retention per workspace/plan in P2.
+- **Current Status:** The meeting host can capture the Meetora browser tab with the browser's `MediaRecorder` and download the completed recording locally. The browser requests capture permission; audio is limited to tab audio and microphone tracks available to the host's browser. Capture support and codecs vary by browser.
+- **No cloud pipeline:** Meetora does not use LiveKit Egress, R2/S3, a recording upload API, or automatic cloud storage. The completed Blob is held in the page until downloaded or the page is left.
+- **Participant notice:** Recording status is broadcast to current and newly connected participants over LiveKit's reliable data channel. This is a product notice, not a guarantee of legal consent.
+- **Database compatibility:** Preserve the legacy `Recording` model and migrations without applying destructive changes. They are not used by browser-local recording; migration state remains environment-specific.
+- **Error behavior:** Unsupported capture/codecs, denied permissions, interrupted capture, and empty output must be reported; a download is offered only after a non-empty recording Blob has been finalized.
+- **Unchanged Core Features:** LiveKit continues to provide real-time audio/video, screen sharing, and participant connectivity.
 
 ---
 
@@ -186,7 +170,6 @@
 | **Create a workspace** | ❌ Requires Verified | `WorkspacesService` + Guard | Prevents workspace spam |
 | **Invite members to a workspace (outbound email)** | ❌ Requires Verified | `WorkspacesService` + Guard | Prevents spam/phishing emails |
 | **Initiate new DMs / group chats / channels** | ❌ Requires Verified | `MessagesService` + Guard | Prevents cold-message spam |
-| **Generate public recording share link** *(P1)* | ❌ Requires Verified | `RecordingsService` + Guard | Public sharing abuse guard |
 
 *When a user verifies their email, transition atomically: `emailVerified = true`, `accountStatus = AccountStatus.ACTIVE` (only if currently `UNVERIFIED`; never overwrite `SUSPENDED` or `DISABLED`!).*
 
@@ -247,16 +230,16 @@
 
 ---
 
-## 3. Remaining Unresolved Sub-Decisions
+## 3. Sub-Decision Status
 
 | # | Sub-Decision | Options | When Needed |
 |---|---|---|---|
 | **S1** | Exact custom domain name (e.g., `meetora.io`, `meetora.app`) | User to purchase/provide domain for `app.` and `api.` | Before **Phase 3** production deployment |
-| **S2** | Final object storage provider for P1 recordings | **Cloudflare R2** (recommended: $0 egress) vs **AWS S3** | Before **Phase 4** (P1 Recordings) |
+| **S2** | Recording storage provider | **Resolved:** none; browser-local downloads only, no cloud recording storage | Closed by **D4** |
 | **S3** | CSRF token depth alongside `SameSite=Lax` + Origin check | Origin/Referer check only vs Origin check + double-submit `X-CSRF-Token` cookie/header | Before **Phase 0** implementation |
 | **S4** | Multi-instance Socket.IO scaling | Single Render instance (in-memory adapter) for P0/P1 vs Redis adapter later | Only when scaling beyond 1 Render instance |
 | **S5** | Google linking email match rule | Require `googleEmail === user.email` vs allow linking a different Google email (displaying both) | Before **Phase 0** Auth overhaul |
-| **S6** | Recording soft-delete purge & retention period | Proposed: 30-day soft-delete purge, 7-day failed-egress cleanup | Before **Phase 4** (P1 Recordings) |
+| **S6** | Recording retention period | **Not applicable:** Meetora does not retain browser-local recordings; the host controls downloaded files | Closed by **D4** |
 | **S7** | Root draft docs (`ERRORS_FIXED.md`, `TASK_4...`, `TASK_5...`) | Move to `docs/archive/` with deprecation banner vs keep ignored/untracked | During **Pre-Phase 0** Git cleanup |
 
 ---

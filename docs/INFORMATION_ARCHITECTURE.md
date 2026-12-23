@@ -15,7 +15,6 @@
     - **Meetings** (`/meetings`)
     - **Workspaces** (`/workspaces`)
     - **Messages** (`/messages`) — with unread count badge
-    - **Recordings** (`/recordings`) — **hidden in P0 per D4**; enabled in P1 when LiveKit Egress + storage ship!
   - Divider + secondary nav:
     - **Notifications** (`/notifications`) — *P1 (bell popover works in P0)*
     - **Settings** (`/settings`)
@@ -30,7 +29,7 @@
   - User avatar menu.
 - **Mobile Navigation (`< lg`):**
   - Clean top bar with hamburger trigger, brand mark, search button, and Notification Bell.
-  - Accessible slide-over Drawer containing **all** primary & secondary links (fixing omitted Workspaces/Profile/Recordings).
+  - Accessible slide-over Drawer containing all primary and secondary links.
 
 ---
 
@@ -47,7 +46,6 @@
 | `/` | `[EXISTING]` (currently redirect) → **P0 redesign (D7)** | Public | Modern marketing landing page (Hero, Features, Security, Live preview visual, CTAs). Authenticated users see "Go to Dashboard" CTA (no forced redirect flash). | Optional non-blocking `GET /api/auth/me` | Navigate to `/auth/sign-up`, `/auth/sign-in`, `/dashboard`, `/terms`, `/privacy` |
 | `/terms` | `[PROPOSED]` P0 | Public | Terms of Service page | None | Back/nav links |
 | `/privacy` | `[PROPOSED]` P0 | Public | Privacy Policy page | None | Back/nav links |
-| `/recordings/shared/[token]` | `[PROPOSED]` P1 | Public (token) | External shared recording player page | `GET /api/recordings/shared/:token` `[EXISTING]` | Play video, view metadata, error state for invalid/revoked token |
 
 ### 2.2 Authentication Routes (`(auth)/layout.tsx`)
 
@@ -81,7 +79,6 @@ Protected by `src/middleware.ts` (cookie-presence redirect with `?returnUrl=`) A
 | `/workspaces/[id]/settings` | `[EXISTING]` P0 | Workspace Admin / Owner | Workspace name/slug/description/visibility editing; Danger Zone (delete workspace — Owner only; transfer ownership `[P1]`) | `PATCH /api/workspaces/:id`, `DELETE /api/workspaces/:id` `[EXISTING]` | Form save, confirmation dialog (no `confirm()`/`prompt()`) |
 | `/messages` | `[EXISTING]` P0 *(bug fix)* | Registered User | Split master-detail messaging view (desktop side-by-side, mobile drill-down); wrapped in `<Suspense>` | `GET/POST/PUT/DELETE /api/messages/conversations*`, `GET/POST /api/messages/conversations/:id/messages`, `DELETE /api/messages/messages/:id`, `POST .../read` `[EXISTING — broken]`, `GET /api/users/search` `[PROPOSED]` | New DM/Group/Channel modal, search threads, send/reply/delete, unread badges |
 | `/notifications` | `[PROPOSED]` P1 | Registered User | Full notifications inbox with All / Unread filters, grouped by date, bulk actions | `GET /api/notifications`, `POST mark-read`, `POST mark-all-read`, `DELETE :id`, `DELETE read/all` `[EXISTING]` | Filter, mark read, delete, navigate safely via `actionUrl` |
-| `/recordings` | `[PROPOSED]` P1 | Registered User | Recordings library (Hosted, Shared with me, Workspace), search/status filter, player modal, share link manager | `GET /api/recordings`, `PATCH/DELETE /api/recordings/:id`, `POST /api/recordings/:id/share` `[EXISTING]`, `DELETE /api/recordings/:id/share` `[PROPOSED]` | Play recording, copy/revoke share link, edit metadata, soft-delete |
 | `/profile` | `[EXISTING]` P0 | Registered User | User profile editor (avatar, name, job title, bio), account status badge, personal room summary, recent activity | `GET /api/users/me`, `PATCH /api/users/me`, `GET /api/users/me/activity`, `GET /api/users/me/personal-room` `[EXISTING]` | Edit profile, save toast, avatar fallback (upload `[P1]`) |
 | `/settings` | `[EXISTING]` P0 | Registered User | Tabbed settings (`?tab=general\|security\|notifications\|danger`): General (theme `Light/Dark/System` **D6**, timezone, status badge), Security (email verification + resend **D5**, password change, **Connect/Unlink Google with reauth D8**, active sessions), Notifications (`[P1]`), Danger Zone (`[P1]`) | `POST /api/auth/change-password`, `GET /api/auth/sessions`, `DELETE /api/auth/sessions/:id`, `POST /api/auth/logout-all` `[EXISTING]`, `POST /api/auth/resend-verification`, `POST /api/auth/google/link/prepare`, `DELETE /api/auth/google/link` `[PROPOSED]` | Revoke session, sign out all devices, connect/unlink Google, change password, switch theme |
 
@@ -91,7 +88,7 @@ No sidebar or marketing chrome. Pure focused video experience.
 
 | Route | Status / Phase | Access | Purpose & Main Components | API Dependencies | Key Interactions |
 |---|---|---|---|---|---|
-| `/meetings/[id]` | `[EXISTING]` P0 *(major rebuild)* | Meeting Host / Participant *(or Personal Room)* | **Two-stage view:** (1) Pre-Join Lobby (camera preview, device pickers, mic/cam toggles, meeting info); (2) Active LiveKit Meeting Room (grid/speaker stage, toolbar, screen share, Participants drawer, Chat drawer, Reactions/Raise Hand, Invite popover, Leave/End menu) | `GET /api/meetings/:id`, `POST /api/meetings/personal/:roomId/join`, `POST /api/meetings/:id/livekit-token`, `GET /api/meetings/:id/messages`, `GET /api/meetings/:id/participants-status` `[EXISTING]`, host moderation endpoints `[PROPOSED P1]` | Device test, join, A/V toggle, screen share, chat, reactions, raise hand, copy invite link, leave/end |
+| `/meetings/[id]` | `[EXISTING]` P0 *(major rebuild)* | Meeting Host / Participant *(or Personal Room)* | **Two-stage view:** (1) Pre-Join Lobby (camera preview, device pickers, mic/cam toggles, meeting info); (2) Active LiveKit Meeting Room (grid/speaker stage, toolbar, screen share, host-only browser-local recording, Participants drawer, Chat drawer, Reactions/Raise Hand, Invite popover, Leave/End menu) | `GET /api/meetings/:id`, `POST /api/meetings/personal/:roomId/join`, `POST /api/meetings/:id/livekit-token`, `GET /api/meetings/:id/messages`, `GET /api/meetings/:id/participants-status` `[EXISTING]`, host moderation endpoints `[PROPOSED P1]` | Device test, join, A/V toggle, screen share, optional local recording/download, chat, reactions, raise hand, copy invite link, leave/end |
 
 ### 2.6 Error & Fallback Routes
 
@@ -106,7 +103,7 @@ No sidebar or marketing chrome. Pure focused video experience.
 ---
 
 ## 3. Navigation & Link Hygiene Rules
-1. **Zero 404 links:** Do not render sidebar/dashboard links to `/recordings` or `/notifications` until those routes ship (or hide behind build/feature flags).
+1. **Zero 404 links:** Do not render sidebar/dashboard links to `/recordings` or `/notifications` unless those routes ship.
 2. **Zero `#` dead links:** Implement real `/terms` and `/privacy` before launch.
 3. **Active nav state:** Use `pathname === href || pathname.startsWith(href + '/')` so `/meetings/[id]` and `/workspaces/[id]` keep parent nav highlighted.
 4. **Safe redirects:** All `returnUrl`, `actionUrl`, and search result navigation must pass an `isSafeInternalPath(url)` helper (`url.startsWith('/') && !url.startsWith('//')`).

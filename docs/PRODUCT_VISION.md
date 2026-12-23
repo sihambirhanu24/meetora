@@ -15,7 +15,7 @@ Unlike standalone video calling tools that isolate calls from the context where 
 - **Workspaces** — persistent team hubs with role-based membership and invitations.
 - **Meetings** — instant rooms, personal rooms, and timezone-aware scheduled meetings powered by LiveKit.
 - **Real-time Collaboration** — pre-join lobbies, in-meeting chat/reactions, and persistent direct/group/channel messaging.
-- **Continuity & Security** — searchable meeting history, notifications, recordings (phased), and enterprise-grade session/account security.
+- **Continuity & Security** — searchable meeting history, notifications, optional browser-local recordings, and enterprise-grade session/account security.
 
 ---
 
@@ -24,7 +24,7 @@ Unlike standalone video calling tools that isolate calls from the context where 
 | Persona | Profile | Primary Needs |
 |---|---|---|
 | **Startup & Product Teams (5–100 people)** | Distributed engineering, design, and product squads working remotely or hybrid. | Fast instant calls, scheduled standups, workspace channels, reliable links without bloat. |
-| **Client-Facing Consultants & Agencies** | Freelancers, designers, agencies, and account managers meeting external clients. | Frictionless guest join links (no forced signup), personal meeting rooms, clean professional branding, sharable recaps/recordings. |
+| **Client-Facing Consultants & Agencies** | Freelancers, designers, agencies, and account managers meeting external clients. | Frictionless guest join links (no forced signup), personal meeting rooms, clean professional branding, and optional local recording downloads. |
 | **Team Leads & Operations Managers** | Hosts and workspace owners running recurring rituals and managing team access. | Role-based workspace administration, participant moderation, invite workflows, clear meeting schedules and history. |
 | **External Guests** | Clients, interviewees, stakeholders joining one-off calls. | Instant browser-based join via invite link, clear device check/lobby, reliable audio/video, zero friction. |
 
@@ -36,7 +36,7 @@ Unlike standalone video calling tools that isolate calls from the context where 
 2. **Clunky, Dated Meeting UX:** Many conferencing platforms overwhelm users with noisy chrome, poor mobile layouts, and confusing room states. Meetora delivers a cohesive, high-craft SaaS interface with a distraction-free pre-join lobby and meeting room.
 3. **Friction for External Participants:** Requiring every client or interviewee to create an account kills call momentum. Meetora supports controlled external guest links (proposed P1) while keeping authenticated workspace collaboration locked down.
 4. **Weak Security Defaults in Early-Stage Tools:** Meetora treats HTTP-only session management, real token rotation, account lockout, rate limiting, CSRF protection, and strict tenant/workspace authorization as core product features—not afterthoughts.
-5. **Broken Continuity Between Calls and Work:** Links to previous meetings, participant lists, notifications, and (in P1/P2) recordings remain organized and searchable in one place.
+5. **Broken Continuity Between Calls and Work:** Links to previous meetings, participant lists, notifications, and optional host-managed local recordings remain clear and accessible.
 
 ---
 
@@ -63,8 +63,8 @@ Unlike standalone video calling tools that isolate calls from the context where 
 | **Guest Join Experience** | Not implemented (all meeting endpoints require `JwtAuthGuard`). | Proposed signed external join links with waiting-room/host-approval option and restricted guest LiveKit tokens (P1). |
 | **Messaging & Channels** | Schema + REST module for direct/group/channel conversations (currently broken by `req.user.userId` bug); frontend modal broken with mock data. | Working DMs & group chats in P0 (REST persistence + PostgreSQL); workspace channels + real-time Socket.IO delivery in P1. |
 | **Notifications** | Read/list/delete APIs + bell dropdown (no producers wired; `/notifications` route missing). | Event-driven notifications for meeting invites, reminders, workspace invites, and messages + dedicated inbox page (P1). |
-| **Search** | Basic REST search across meetings, workspaces, and people. | Global Cmd+K command palette (desktop + mobile) across meetings, workspaces, people (P0), and messages/recordings (P1). |
-| **Recordings & History** | Meeting history lists; `Recording` metadata CRUD only (no Egress or storage). | Meeting history in P0 (**recording UI/links hidden in P0**); LiveKit Egress + S3-compatible storage (evaluating Cloudflare R2 vs AWS S3) + playback/share controls in P1. |
+| **Search** | Basic REST search across meetings, workspaces, and people. | Global Cmd+K command palette (desktop + mobile) across meetings, workspaces, people (P0), and messages (P1). |
+| **Recordings & History** | Meeting history lists; legacy `Recording` metadata schema is retained but not used. | Host-only browser-tab recording via `MediaRecorder`; browser-permitted audio, participant status notice, and local download. No server upload, cloud retention, Egress, or shared library. |
 
 ---
 
@@ -94,15 +94,14 @@ Unlike standalone video calling tools that isolate calls from the context where 
 - Workspaces Core (create/edit/delete, invite members + accept page, role management, member list, leave workspace).
 - Direct & Group Messaging (fix backend, real user lookup, working REST persistence + PostgreSQL).
 - Legal & Resilience Pages (`/terms`, `/privacy`, `404`, `error`, `loading`, `/api/health`).
-- **Explicitly Hidden in P0:** Recording UI, navigation links, and metadata creation (`D4`).
+- **Browser-local meeting recording (`D4`):** Host-only tab capture, recording indicator/timer, participant status notice, and local download after finalization. No recording library or cloud storage.
 
 ### Important — P1 (Complete Collaboration Platform)
-- Recordings Pipeline v1 (`D4`): LiveKit Egress + S3-compatible storage (evaluating Cloudflare R2 vs AWS S3) + `WebhookReceiver` + `/recordings` page + presigned playback + revocable share links.
 - External Guest Meeting Join Links (no account required, host admission/lobby toggle, scoped guest LiveKit tokens).
 - Host Moderation Controls (mute participant, remove participant, lock room, end meeting for all).
 - Workspace Channels (workspace-scoped member verification) & real-time Socket.IO delivery for DMs/channels (`D3`).
 - Event-driven Notifications (meeting invites/updates/reminders, workspace invites, mentions) + `/notifications` page.
-- Global Command Search (`Cmd+K`) expanded to messages & recordings.
+- Global Command Search (`Cmd+K`) expanded to messages.
 - Notification Preferences (persisted in DB) & User Account Deletion / Soft Delete.
 
 ### Future — P2 (Advanced & Scale)
@@ -126,7 +125,7 @@ Unlike standalone video calling tools that isolate calls from the context where 
 | [PRODUCT_REQUIREMENTS.md](file:///home/sunlit24/Desktop/liveproject/docs/PRODUCT_REQUIREMENTS.md) | Roles, permissions matrix, P0/P1/P2 requirements, dependencies |
 | [USER_JOURNEYS.md](file:///home/sunlit24/Desktop/liveproject/docs/USER_JOURNEYS.md) | 17 step-by-step journeys with edge cases and missing steps |
 | [INFORMATION_ARCHITECTURE.md](file:///home/sunlit24/Desktop/liveproject/docs/INFORMATION_ARCHITECTURE.md) | Complete route map, navigation, components, API dependencies |
-| [FEATURE_SPECIFICATIONS.md](file:///home/sunlit24/Desktop/liveproject/docs/FEATURE_SPECIFICATIONS.md) | Detailed specs for Auth, Meetings, LiveKit, Workspaces, Messaging, Notifications, Recordings, Search, Settings |
+| [FEATURE_SPECIFICATIONS.md](file:///home/sunlit24/Desktop/liveproject/docs/FEATURE_SPECIFICATIONS.md) | Detailed specs for Auth, Meetings, LiveKit, Workspaces, Messaging, Notifications, browser-local recording, Search, Settings |
 | [TECHNICAL_ARCHITECTURE.md](file:///home/sunlit24/Desktop/liveproject/docs/TECHNICAL_ARCHITECTURE.md) | Target frontend/backend/DB/WS/LiveKit/security architecture vs. existing code |
 | [UI_UX_DESIGN_DIRECTION.md](file:///home/sunlit24/Desktop/liveproject/docs/UI_UX_DESIGN_DIRECTION.md) | Brand aesthetic, design tokens, typography, components, animation, a11y |
 | [IMPLEMENTATION_ROADMAP.md](file:///home/sunlit24/Desktop/liveproject/docs/IMPLEMENTATION_ROADMAP.md) | Phased execution plan connecting blueprint to existing audit findings |

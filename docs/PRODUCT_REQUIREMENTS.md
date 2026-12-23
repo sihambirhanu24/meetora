@@ -38,12 +38,10 @@ Meetora defines **7 roles** across global account context, meeting context, and 
 | Change password, view & revoke active sessions | ❌ | ✅ | ✅ |
 | Explicitly connect/unlink Google account *(D8, reauth required)* | ❌ | ✅ | ✅ |
 | Join existing meeting as invited participant | ❌ | ✅ | ✅ |
-| View public shared recording *(P1, valid `shareToken`)* | ✅ | ✅ | ✅ |
 | Join meeting via valid external guest link *(P1)* | ✅ | ✅ | ✅ |
 | Create instant / scheduled meetings, personal room *(D5)* | ❌ | ❌ (`403 EMAIL_NOT_VERIFIED`) | ✅ |
 | Create workspaces, send workspace email invites *(D5)* | ❌ | ❌ (`403 EMAIL_NOT_VERIFIED`) | ✅ |
 | Initiate new DMs / group chats / channels *(D5)* | ❌ | ❌ (`403 EMAIL_NOT_VERIFIED`) | ✅ |
-| Generate public recording share link *(P1, D5)* | ❌ | ❌ (`403 EMAIL_NOT_VERIFIED`) | ✅ |
 
 ### 2.2 Meeting Actions
 
@@ -61,8 +59,9 @@ Meetora defines **7 roles** across global account context, meeting context, and 
 | Mute / remove participant `[PROPOSED]` | ❌ | ❌ | ✅ |
 | End meeting for all `[PROPOSED]` | ❌ | ❌ | ✅ |
 | Toggle guest link / regenerate link `[PROPOSED]` | ❌ | ❌ | ✅ |
-| Start / stop recording `[PROPOSED]` | ❌ | ❌ | ✅ |
-| View meeting history & recordings | ❌ (unless shared) | ✅ (view only) | ✅ (manage/share/delete) |
+| Start / stop browser-local recording | ❌ | ❌ | ✅ |
+| Receive host recording status notice | ✅ | ✅ | ✅ |
+| View meeting history | ❌ | ✅ | ✅ |
 
 ### 2.3 Workspace Actions
 
@@ -107,14 +106,14 @@ Meetora defines **7 roles** across global account context, meeting context, and 
 
 | ID | Feature | Baseline | Dependencies |
 |---|---|---|---|
-| **P1-01** | Recordings Pipeline v1 (**D4**): LiveKit Egress + S3-compatible storage (evaluating Cloudflare R2 vs AWS S3) + `WebhookReceiver` + `/recordings` page + presigned playback + revocable share links + retention policy | `[REPAIR]` / `[PROPOSED]` | P0-09, P0-10, S2 storage choice |
+| **P1-01** | Browser-local meeting recording (host tab capture, participant status notice, finalized local download; no server upload) | `[IMPLEMENTED]` | P0-10 |
 | **P1-02** | External Guest Meeting Join Links (`/join/[token]` + waiting-room admission + scoped guest LiveKit tokens) | `[PROPOSED]` | P0-09, P0-10 |
 | **P1-03** | Host Moderation Controls (mute/remove participant, lock room, end meeting for all via LiveKit server API) | `[PROPOSED]` | P0-10 |
 | **P1-04** | Workspace Channels (member-verified channel creation & messaging) + real-time **Socket.IO** delivery for DMs/groups/channels (**D3**) | `[REPAIR]` / `[PROPOSED]` | P0-11, P0-12 |
 | **P1-05** | Event-Driven Notifications (wire existing backend producers + `/notifications` inbox page + persisted preferences) | `[REPAIR]` / `[PROPOSED]` | P0-09, P0-11, P0-12 |
-| **P1-06** | Global Command Search (`Cmd+K` expanded to messages & recordings) | `[REPAIR]` | P0-12, P1-01 |
+| **P1-06** | Global Command Search (`Cmd+K` expanded to messages) | `[REPAIR]` | P0-12 |
 | **P1-07** | Account Deletion / Soft Delete & Workspace Ownership Transfer | `[PROPOSED]` | P0-03, P0-11 |
-| **P1-08** | Scheduled DB Cleanup Jobs (`@nestjs/schedule` for expired refresh tokens, login attempts, failed egress records, deleted recordings past 30-day retention) | `[PROPOSED]` | P0-03, P1-01 |
+| **P1-08** | Scheduled DB Cleanup Jobs (`@nestjs/schedule` for expired refresh tokens and login attempts) | `[PROPOSED]` | P0-03 |
 
 ### 3.3 P2 — Advanced Features for Later Releases
 
@@ -122,8 +121,8 @@ Meetora defines **7 roles** across global account context, meeting context, and 
 |---|---|---|
 | **P2-01** | AI Meeting Transcripts, Summaries & Action Items | P1-06 |
 | **P2-02** | Google Calendar / Outlook Two-Way Sync | P0-09, P0-03 |
-| **P2-03** | Recurring Meetings & Public Booking/Availability Links | P0-09, P1-01 |
-| **P2-04** | Breakout Rooms, Live Polls, Q&A & Attendance Reports | P1-01, P1-02 |
+| **P2-03** | Recurring Meetings & Public Booking/Availability Links | P0-09 |
+| **P2-04** | Breakout Rooms, Live Polls, Q&A & Attendance Reports | P0-10, P1-03 |
 | **P2-05** | Virtual Backgrounds & Noise Suppression | P0-10 |
 | **P2-06** | 2FA (TOTP / Passkeys) & Enterprise SSO/SAML | P0-03 |
 | **P2-07** | Billing, Plans & Real Storage/Minutes Metering | P1-06 |

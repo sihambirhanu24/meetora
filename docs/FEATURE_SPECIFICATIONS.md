@@ -27,7 +27,7 @@ Secure, HTTP-only cookie-based authentication supporting email/password registra
   - Embed session ID (`sid`) in access token JWT so `POST /api/auth/logout` revokes the exact session row even though `refresh_token` cookie has `path: '/api/auth/refresh'`.
   - `POST /api/auth/refresh` checks `user.accountStatus` is `ACTIVE` or `UNVERIFIED` (blocks `SUSPENDED` and `DISABLED`).
   - `resetPassword()` revokes all refresh tokens in the same `$transaction`.
-  - **Soft Email Verification Gating (`D5`):** Create reusable `@RequireVerifiedEmail()` + `VerifiedEmailGuard` (plus service-layer checks) returning `403 { code: 'EMAIL_NOT_VERIFIED' }`. Restrict creating/scheduling meetings, instant/personal rooms, workspaces, workspace outbound email invites, new DMs/groups/channels, guest links (P1), and public recording share links (P1) until verified.
+  - **Soft Email Verification Gating (`D5`):** Create reusable `@RequireVerifiedEmail()` + `VerifiedEmailGuard` (plus service-layer checks) returning `403 { code: 'EMAIL_NOT_VERIFIED' }`. Restrict creating/scheduling meetings, instant/personal rooms, workspaces, workspace outbound email invites, new DMs/groups/channels, and guest links (P1) until verified.
   - **Explicit Google Account Linking (`D8`):**
     - `googleLogin()`: check `profile.emails[0].verified === true`, normalize email, validate CSRF `oauth_state` cookie (`timingSafeEqual`).
     - Matching `googleId` → log in (if `ACTIVE`/`UNVERIFIED`).
@@ -283,41 +283,37 @@ Unified in-app notification center for meeting invitations/reminders/updates, wo
 
 ---
 
-## 7. Recordings (`P1` — Hidden in `P0`, `D4`)
+## 7. Browser-Local Meeting Recording (`D4`)
 
 ### Description
-**Hidden in P0.** Implemented in P1 as cloud meeting recordings triggered by the host via **LiveKit Egress**, stored in **S3-compatible object storage** (evaluating **Cloudflare R2** vs **AWS S3** — see [ARCHITECTURE_DECISIONS.md §D4](file:///home/sunlit24/Desktop/liveproject/docs/ARCHITECTURE_DECISIONS.md)), playable via short-lived presigned URLs, and shareable externally via revocable crypto-random links.
+The host can record the Meetora browser tab using the browser's `getDisplayMedia` and `MediaRecorder` APIs. The recording is finalized as a local Blob and offered as a download. Meetora does not upload, retain, or share the recording in the cloud. Browser support, codec availability, tab audio, and microphone capture depend on user permission and browser capabilities.
 
 ### Backend Requirements
-- `[EXISTING / REPAIR]` `POST /api/recordings`, `GET /api/recordings`, `GET /api/recordings/shared/:token`, `GET /api/recordings/:id`, `PATCH /api/recordings/:id`, `DELETE /api/recordings/:id`, `POST /api/recordings/:id/share`.
-- `[PROPOSED P1]` `DELETE /api/recordings/:id/share` (revoke), `POST /api/recordings/start` & `stop` (LiveKit `EgressClient`), `POST /api/livekit/webhook` (verified via `WebhookReceiver`), `GET /api/recordings/:id/playback-url` (15m presigned GET URL).
-- **Mandatory Repairs:**
-  - Replace `Math.random()` share token with `crypto.randomBytes(32).toString('hex')` (store hash or strip `shareToken` in `sanitizeRecording()` for non-owners!).
-  - Enforce access control: Host manages/shares/deletes; registered participants & workspace members have read-only playback; external viewers require `isPublic` or valid active `shareToken` on `status === 'available'`.
-  - Soft-delete returns `404` immediately; retention job purges storage objects after **30 days** (failed Egress cleaned up after **7 days**).
-  - Validate `startDate`/`endDate` query filters; include workspace recordings consistently.
-  - Fix `BigInt` JSON serialization crash (serialize `fileSize` as string/number).
+- No recording API, server-side Egress, upload, playback, or share-link endpoint is used.
+- The existing database recording model and migration history are retained for compatibility and are not part of local recording.
 
 ### Frontend Requirements
-- **P0:** Hide `/recordings` from sidebar, dashboard, mobile nav, and search UI (`D4`).
-- **P1:** Build `/recordings` library + `/recordings/shared/[token]` player.
+- Recording control is host-only; request browser capture permission directly from the user gesture.
+- Explain that the user must select the Meetora browser tab and that browser-permitted tab/microphone audio is captured; do not imply all remote audio is guaranteed.
+- Display an active recording indicator and elapsed time. Notify participants through LiveKit data messages when recording starts/stops.
+- Surface unsupported capture/codec, permission, and interruption errors. Do not offer a download until a non-empty Blob has been finalized.
+- Finalize an active recording before leaving the room, retain the Blob in the meeting page, and offer a local download after the call.
+- Explain that the recording is not uploaded and remains available only in the current page until downloaded.
 
 ### Database Requirements
-- Add FKs `Recording.hostId → User` and `Recording.workspaceId → Workspace`.
-- Add `storageKey String?`, `egressId String?`.
-- Convert `Recording.status` to Prisma enum.
+- Do not add or apply recording schema changes for browser-local capture. Preserve existing models and migrations; any legacy schema repair requires separate migration-state verification.
 
 ---
 
 ## 8. Global Search (`P0` Hardening / `P1` Command Palette)
 
 ### Description
-Fast keyboard-accessible (`Cmd+K`) global search across meetings, workspaces, people, and (P1) messages/recordings.
+Fast keyboard-accessible (`Cmd+K`) global search across meetings, workspaces, people, and (P1) messages.
 
 ### Backend Requirements
 - `[EXISTING / REPAIR]` `GET /api/search?q=`.
 - **Repairs:** Validate `q` via DTO (`@MinLength(2)`, `@MaxLength(100)`); remove unused variable; restrict `people` results to avoid leaking arbitrary user emails outside shared workspaces/meetings.
-- `[PROPOSED P1]` Extend search to accessible `messages` and `recordings`.
+- `[PROPOSED P1]` Extend search to accessible `messages`.
 
 ### Frontend Requirements
 - `Cmd+K` Command Dialog accessible from both desktop header and mobile top bar.

@@ -18,6 +18,7 @@ flowchart TB
     AUTH_L["(auth) Layout"]
     APP_L["(app) Responsive Shell"]
     MTG_L["(meeting) LiveKit Lobby & Room"]
+    REC["Browser MediaRecorder (local download)"]
     RQ["React Query + Single apiClient (axios)"]
     UI["Radix / shadcn/ui + Tailwind CSS Vars"]
   end
@@ -25,7 +26,7 @@ flowchart TB
   subgraph BE["Backend — Render (NestJS 10, Strict TS)"]
     SEC["Helmet + Trust Proxy + CORS + CSRF + ThrottlerGuard"]
     PIPE["Global ValidationPipe + AllExceptionsFilter + Safe Logger"]
-    MODS["Auth · Users · Workspaces · Meetings · Messages · Notifications · Search · Recordings · Health"]
+    MODS["Auth · Users · Workspaces · Meetings · Messages · Notifications · Search · Health"]
     WS["Hardened MeetingsGateway (Socket.IO, cookie auth)"]
     SCHED["@nestjs/schedule (DB cleanup jobs)"]
     EMAIL["EmailModule (SMTP, escaped HTML)"]
@@ -33,14 +34,14 @@ flowchart TB
 
   subgraph Data["Data & Media"]
     PG[("Neon PostgreSQL (Prisma, pooled + DIRECT_URL)")]
-    LK["LiveKit Cloud (A/V + DataChannel + Egress P1)"]
-    S3[("S3-Compatible Storage (P1 Recordings)")]
+    LK["LiveKit Cloud (A/V + DataChannel)"]
     G["Google OAuth 2.0"]
   end
 
   B --> MW --> AUTH_L & APP_L & MTG_L
   APP_L & AUTH_L & MTG_L --> RQ --> SEC --> PIPE --> MODS
   MTG_L -->|"WebRTC"| LK
+  MTG_L -->|"User-authorized tab capture"| REC
   MTG_L -.->|"Cookie Auth WS"| WS
   MODS --> PG
   WS --> PG
@@ -48,8 +49,6 @@ flowchart TB
   MODS --> EMAIL
   MODS --> G
   MODS --> LK
-  LK -.->|"Signed Webhooks / Egress (P1)"| MODS
-  LK -.->|"Recordings (P1)"| S3
 ```
 
 ---
@@ -75,7 +74,7 @@ frontend/src/
   app/
     (marketing)/page.tsx, terms/, privacy/
     (auth)/layout.tsx, auth/{sign-in,sign-up,verify-email,forgot-password,reset-password}/
-    (app)/layout.tsx, dashboard/, meetings/, workspaces/, messages/, profile/, settings/, notifications/ (P1), recordings/ (P1)
+    (app)/layout.tsx, dashboard/, meetings/, workspaces/, messages/, profile/, settings/, notifications/ (P1)
     (meeting)/meetings/[id]/page.tsx, join/[inviteToken]/page.tsx (P1)
     error.tsx, global-error.tsx, not-found.tsx
   components/
@@ -90,7 +89,6 @@ frontend/src/
     notifications/
     profile/
     search/
-    recordings/  # P1
   lib/
     api/client.ts          # Single Axios instance + refresh interceptor + error parser
     config/env.ts          # Validated NEXT_PUBLIC_* constants
@@ -135,8 +133,7 @@ frontend/src/
 | `MeetingsModule` | Meetings CRUD, RSVP, personal rooms, guest join (P1), LiveKit tokens, `MeetingsGateway` | `JwtModule.registerAsync`, `workspaceId` support, `DELETE`, partial date fix, `@IsEmail`, `personalRoomSlug`, LiveKit `user.id` identity & role grants, hardened WS gateway |
 | `MessagesModule` | DMs, group chats, workspace channels (P1) | Fix `req.user.userId` → `@CurrentUser() user.id`, workspace member checks, upsert re-add, bounded pagination, N+1 fix |
 | `NotificationsModule` | Notification storage & delivery | UUID/array-max validation, 404 on missing delete, wire producers from Meetings/Workspaces/Messages |
-| `RecordingsModule` | Recording metadata & share tokens (P1: LiveKit Egress + S3) | Crypto-random `shareToken`, strip from non-owner responses, filter deleted, fix `BigInt` JSON hazard |
-| `SearchModule` | Multi-entity search | Validated query DTO, safe email scoping, add messages/recordings (P1) |
+| `SearchModule` | Multi-entity search | Validated query DTO, safe email scoping, add messages (P1) |
 | `EmailModule` | Transactional emails | Escape all HTML inputs, validate URLs, derive SMTP `secure` from port, plain-text fallback |
 | `CleanupModule` `[PROPOSED]` | Scheduled DB hygiene (`@nestjs/schedule`) | Prune expired `refresh_tokens` & old `login_attempts` |
 
@@ -196,7 +193,7 @@ Preserves all 15 existing models; repairs migrations & adds minimal missing inte
 | Migration baseline | Squash/baseline clean migration history matching `schema.prisma` | Fixes broken `0_init` / `P3018` |
 | `User` | Add `googleId String? @unique`, `googleEmail String?`, `googleLinkedAt DateTime?`, `passwordHash String?` (nullable for Google-only sign-ups, **D8**), `personalRoomSlug String @unique`, `passwordChangedAt DateTime?`, `lockedUntil DateTime?`. Set `accountStatus` to `UNVERIFIED` on email/password registration (**D5**). | Explicit Google linking, safe personal rooms, soft verification gating, accurate security settings, non-blocking lockout |
 | `Meeting` | Add `workspaceId String?` (FK → `Workspace`), `inviteTokenHash String? @unique`, `guestAccessEnabled Boolean @default(false)`, `waitingRoomEnabled Boolean @default(true)` | Workspace meetings + P1 external guest links |
-| `Recording` | Add FKs `hostId → User`, `workspaceId → Workspace`; add `storageKey String?`, `egressId String?`; change `fileSize` serialization to string/number | Referential integrity + P1 Egress + no `BigInt` crash |
+| `Recording` | Preserve the legacy model and migration history; browser-local recording creates no database row | Avoid destructive schema churn; local recording does not use server persistence |
 | `Conversation` | Add FK `workspaceId → Workspace` (`onDelete: Cascade`) | Prevent orphaned channels |
 | Enums | Convert string status/role/type fields (`MeetingStatus`, `MeetingType`, `ParticipantStatus`, `ParticipantRole`, `WorkspaceRole`, `InvitationStatus`, `ConversationType`, `MessageType`, `RecordingStatus`, `NotificationType`) | DB-level & compile-time integrity |
 | Indexes | Remove redundant `@@index` on `@unique` fields (`RefreshToken.tokenHash`, `Workspace.slug`, `WorkspaceInvitation.token`) | Clean indexes |
@@ -227,11 +224,10 @@ Preserves all 15 existing models; repairs migrations & adds minimal missing inte
 
 All primary architectural decisions (**D1–D8**) are **APPROVED** and documented in [ARCHITECTURE_DECISIONS.md](file:///home/sunlit24/Desktop/liveproject/docs/ARCHITECTURE_DECISIONS.md).
 
-**Remaining Unresolved Sub-Decisions (S1–S7):**
+**Sub-Decision Status:**
 - **S1:** Exact custom domain name for `app.<domain>` / `api.<domain>` (before Phase 3).
-- **S2:** Final P1 recordings object storage provider: **Cloudflare R2** (recommended: $0 egress) vs **AWS S3** (before Phase 4).
 - **S3:** CSRF depth: Origin/Referer verification only vs Origin check + double-submit `X-CSRF-Token` (before Phase 0).
 - **S4:** Multi-instance Socket.IO Redis adapter (only when scaling beyond 1 Render instance).
 - **S5:** Google linking email match: require `googleEmail === user.email` vs allow distinct Google email displayed separately (before Phase 0).
-- **S6:** Confirm P1 recording soft-delete retention window (proposed: 30 days) and failed-egress cleanup (7 days).
+- **S2/S6 (resolved by D4):** No object storage or server retention; browser-local recordings are controlled by the host.
 - **S7:** Archive location for the 3 stale root draft reports (`ERRORS_FIXED.md`, `TASK_4...`, `TASK_5...`).
