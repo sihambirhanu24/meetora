@@ -1,15 +1,16 @@
 import { Module } from "@nestjs/common";
+import { APP_GUARD } from "@nestjs/core";
 import { ConfigModule } from "@nestjs/config";
-import { ThrottlerModule } from "@nestjs/throttler";
+import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
 import { PrismaModule } from "./prisma/prisma.module";
 import { AuthModule } from "./auth/auth.module";
 import { UsersModule } from "./users/users.module";
 import { MeetingsModule } from "./meetings/meetings.module";
 import { WorkspacesModule } from "./workspaces/workspaces.module";
 import { MessagesModule } from "./messages/messages.module";
-import { RecordingsModule } from "./recordings/recordings.module";
 import { SearchModule } from "./search/search.module";
 import { NotificationsModule } from "./notifications/notifications.module";
+import { HealthController } from "./health/health.controller";
 
 @Module({
   imports: [
@@ -19,7 +20,7 @@ import { NotificationsModule } from "./notifications/notifications.module";
     ThrottlerModule.forRoot([
       {
         ttl: 60000, // 1 minute
-        limit: 10, // 10 requests per minute
+        limit: 60, // Global baseline; sensitive routes override with tighter @Throttle()
       },
     ]),
     PrismaModule,
@@ -28,9 +29,15 @@ import { NotificationsModule } from "./notifications/notifications.module";
     MeetingsModule,
     WorkspacesModule,
     MessagesModule,
-    RecordingsModule,
     SearchModule,
     NotificationsModule,
+  ],
+  controllers: [HealthController],
+  providers: [
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
   ],
 })
 export class AppModule {}

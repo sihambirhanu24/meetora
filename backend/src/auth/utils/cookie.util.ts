@@ -1,0 +1,101 @@
+import { CookieOptions } from "express";
+
+export const ACCESS_TOKEN_COOKIE = "access_token";
+export const REFRESH_TOKEN_COOKIE = "refresh_token";
+export const CSRF_TOKEN_COOKIE = "csrf_token";
+export const OAUTH_STATE_COOKIE = "oauth_state";
+export const OAUTH_LINK_INTENT_COOKIE = "oauth_link_intent";
+
+export const ACCESS_TOKEN_MAX_AGE_MS = 15 * 60 * 1000; // 15 minutes
+export const REFRESH_TOKEN_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+export const OAUTH_FLOW_MAX_AGE_MS = 10 * 60 * 1000; // 10 minutes
+export const OAUTH_LINK_MAX_AGE_MS = 5 * 60 * 1000; // 5 minutes
+
+export const REFRESH_COOKIE_PATH = "/api/auth/refresh";
+export const OAUTH_COOKIE_PATH = "/api/auth/google";
+
+function isProd(nodeEnv?: string): boolean {
+  return (nodeEnv ?? process.env.NODE_ENV) === "production";
+}
+
+/**
+ * Decision D2:
+ * - Production: app.<domain> & api.<domain> share eTLD+1 -> HttpOnly, Secure, SameSite=Lax
+ * - Local dev: localhost:3002 & localhost:3001 -> HttpOnly, Secure=false, SameSite=Lax
+ */
+export function accessTokenCookieOptions(nodeEnv?: string): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: isProd(nodeEnv),
+    sameSite: "lax",
+    path: "/",
+    maxAge: ACCESS_TOKEN_MAX_AGE_MS,
+  };
+}
+
+export function refreshTokenCookieOptions(nodeEnv?: string): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: isProd(nodeEnv),
+    sameSite: "lax",
+    path: REFRESH_COOKIE_PATH,
+    maxAge: REFRESH_TOKEN_MAX_AGE_MS,
+  };
+}
+
+export function clearAccessTokenCookieOptions(nodeEnv?: string): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: isProd(nodeEnv),
+    sameSite: "lax",
+    path: "/",
+  };
+}
+
+export function clearRefreshTokenCookieOptions(
+  nodeEnv?: string,
+): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: isProd(nodeEnv),
+    sameSite: "lax",
+    path: REFRESH_COOKIE_PATH,
+  };
+}
+
+export function oauthStateCookieOptions(
+  nodeEnv?: string,
+  maxAge = OAUTH_FLOW_MAX_AGE_MS,
+): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: isProd(nodeEnv),
+    sameSite: "lax",
+    path: OAUTH_COOKIE_PATH,
+    maxAge,
+  };
+}
+
+/**
+ * Double-submit CSRF cookie (paired with X-CSRF-Token header).
+ * Not HttpOnly so same-site frontend may echo it when appropriate; also returned
+ * in GET /api/auth/csrf JSON for cross-subdomain app.<domain> -> api.<domain>.
+ */
+export function csrfTokenCookieOptions(nodeEnv?: string): CookieOptions {
+  return {
+    httpOnly: false,
+    secure: isProd(nodeEnv),
+    sameSite: "lax",
+    path: "/",
+    maxAge: REFRESH_TOKEN_MAX_AGE_MS,
+  };
+}
+
+export function clearCsrfTokenCookieOptions(nodeEnv?: string): CookieOptions {
+  return {
+    httpOnly: false,
+    secure: isProd(nodeEnv),
+    sameSite: "lax",
+    path: "/",
+  };
+}

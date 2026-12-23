@@ -1,8 +1,17 @@
-
 import { Injectable, UnauthorizedException } from "@nestjs/common";
 import { PassportStrategy } from "@nestjs/passport";
 import { Strategy } from "passport-google-oauth20";
 import { ConfigService } from "@nestjs/config";
+
+export interface GoogleProfilePayload {
+  email: string;
+  emailVerified: boolean;
+  firstName: string;
+  lastName: string;
+  profileImage: string | null;
+  provider: "google";
+  providerId: string;
+}
 
 @Injectable()
 export class GoogleStrategy extends PassportStrategy(Strategy, "google") {
@@ -16,24 +25,38 @@ export class GoogleStrategy extends PassportStrategy(Strategy, "google") {
   }
 
   async validate(
-    accessToken: string,
-    refreshToken: string,
+    _accessToken: string,
+    _refreshToken: string,
     profile: any,
-  ): Promise<any> {
-    const email = profile.emails?.[0]?.value;
+  ): Promise<GoogleProfilePayload> {
+    const primaryEmail = profile?.emails?.[0];
+    const rawEmail = primaryEmail?.value;
 
-    if (!email) {
+    if (!rawEmail || typeof rawEmail !== "string") {
       throw new UnauthorizedException(
         "Google account did not provide an email address",
       );
     }
 
+    // Require verified email from Google (D8)
+    const isVerified =
+      primaryEmail?.verified === true ||
+      profile?._json?.email_verified === true;
+    if (!isVerified) {
+      throw new UnauthorizedException("google_email_unverified");
+    }
+
+    if (!profile?.id || typeof profile.id !== "string") {
+      throw new UnauthorizedException("google_missing_provider_id");
+    }
+
     const name = profile.name ?? {};
 
     return {
-      email,
-      firstName: name.givenName ?? "",
-      lastName: name.familyName ?? "",
+      email: rawEmail.toLowerCase().trim(),
+      emailVerified: true,
+      firstName: (name.givenName ?? "").trim() || "Google",
+      lastName: (name.familyName ?? "").trim() || "User",
       profileImage: profile.photos?.[0]?.value ?? null,
       provider: "google",
       providerId: profile.id,

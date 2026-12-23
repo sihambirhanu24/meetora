@@ -11,8 +11,10 @@ import {
 export const PASSWORD_REQUIREMENTS = {
   minLength: 8,
   maxLength: 100,
-  pattern: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]+$/,
-  description: 'Password must contain at least one lowercase letter, one uppercase letter, one number, and one special character (@$!%*?&)',
+  // Accept standard printable ASCII special characters (no whitespace)
+  pattern: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9\s])\S+$/,
+  description:
+    "Password must contain at least one lowercase letter, one uppercase letter, one number, and one special character (no spaces)",
 } as const;
 
 /**
@@ -111,12 +113,12 @@ export function validatePasswordWithDetails(password: string): {
     errors.push('Password must contain at least one number');
   }
 
-  if (!/(?=.*[@$!%*?&])/.test(password)) {
-    errors.push('Password must contain at least one special character (@$!%*?&)');
+  if (!/(?=.*[^A-Za-z0-9\s])/.test(password)) {
+    errors.push('Password must contain at least one special character');
   }
 
-  if (!/^[A-Za-z\d@$!%*?&]+$/.test(password)) {
-    errors.push('Password contains invalid characters. Only letters, numbers, and @$!%*?& are allowed');
+  if (/\s/.test(password)) {
+    errors.push('Password must not contain spaces');
   }
 
   return {

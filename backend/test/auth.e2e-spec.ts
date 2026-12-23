@@ -1,6 +1,7 @@
 import { Test, TestingModule } from "@nestjs/testing";
 import { INestApplication, ValidationPipe } from "@nestjs/common";
 import * as request from "supertest";
+import * as cookieParser from "cookie-parser";
 import { AppModule } from "../src/app.module";
 import { PrismaService } from "../src/prisma/prisma.service";
 
@@ -14,6 +15,8 @@ describe("AuthController (e2e)", () => {
     }).compile();
 
     app = moduleFixture.createNestApplication();
+    app.use(cookieParser());
+    app.setGlobalPrefix("api");
     app.useGlobalPipes(
       new ValidationPipe({
         whitelist: true,

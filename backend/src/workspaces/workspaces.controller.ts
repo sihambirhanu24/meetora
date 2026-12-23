@@ -18,6 +18,7 @@ import { InviteMemberDto } from "./dto/invite-member.dto";
 import { UpdateMemberRoleDto } from "./dto/update-member-role.dto";
 import { RespondInvitationDto } from "./dto/respond-invitation.dto";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { VerifiedEmailGuard } from "../auth/guards/verified-email.guard";
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
 
 @Controller("workspaces")
@@ -26,6 +27,7 @@ export class WorkspacesController {
   constructor(private readonly workspacesService: WorkspacesService) {}
 
   @Post()
+  @UseGuards(VerifiedEmailGuard)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @HttpCode(HttpStatus.CREATED)
   create(
@@ -77,6 +79,7 @@ export class WorkspacesController {
   }
 
   @Post(":id/members/invite")
+  @UseGuards(VerifiedEmailGuard)
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   @HttpCode(HttpStatus.CREATED)
   inviteMember(
@@ -141,5 +144,44 @@ export class WorkspacesController {
     @CurrentUser() user: any,
   ) {
     return this.workspacesService.cancelInvitation(id, invitationId, user.id);
+  }
+
+  @Post(":id/invitations/:invitationId/resend")
+  @UseGuards(VerifiedEmailGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  resendInvitation(
+    @Param("id") id: string,
+    @Param("invitationId") invitationId: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.workspacesService.resendInvitation(id, invitationId, user.id);
+  }
+
+  @Post(":id/leave")
+  @HttpCode(HttpStatus.OK)
+  leaveWorkspace(@Param("id") id: string, @CurrentUser() user: any) {
+    return this.workspacesService.leaveWorkspace(id, user.id);
+  }
+
+  @Post(":id/transfer-ownership")
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  transferOwnership(
+    @Param("id") id: string,
+    @CurrentUser() user: any,
+    @Body() body: { newOwnerId: string },
+  ) {
+    return this.workspacesService.transferOwnership(
+      id,
+      user.id,
+      body.newOwnerId,
+    );
+  }
+
+  @Get(":id/activity")
+  @HttpCode(HttpStatus.OK)
+  getWorkspaceActivity(@Param("id") id: string, @CurrentUser() user: any) {
+    return this.workspacesService.getWorkspaceActivity(id, user.id);
   }
 }
