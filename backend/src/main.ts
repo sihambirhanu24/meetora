@@ -39,9 +39,10 @@ function assertProductionEnv(): void {
     throw new Error("DATABASE_URL must not point to localhost in production");
   }
 
-  const emailProvider =
-    (process.env.EMAIL_PROVIDER || "console").trim().toLowerCase() || "console";
-  if (emailProvider === "console") {
+  const rawEmailProvider = (process.env.EMAIL_PROVIDER || "")
+    .trim()
+    .toLowerCase();
+  if (rawEmailProvider === "console") {
     throw new Error("EMAIL_PROVIDER=console is not allowed in production");
   }
 }

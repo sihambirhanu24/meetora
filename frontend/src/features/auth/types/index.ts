@@ -57,6 +57,8 @@ export interface AuthResponse {
   user: User
   csrfToken?: string
   message?: string
+  emailSent?: boolean
+  emailProviderConfigured?: boolean
 }
 
 export interface MessageResponse {

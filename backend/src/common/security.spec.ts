@@ -536,12 +536,30 @@ describe("Backend Security Hardening", () => {
       );
     });
 
-    it("rejects unset EMAIL_PROVIDER in production and unsupported providers in any environment", () => {
+    it("defaults to disabled in production when EMAIL_PROVIDER is unset and rejects console/resend/unknown providers", async () => {
       const prodUnset = createConfig({
         NODE_ENV: "production",
+        FRONTEND_URL: "https://app.meetora.example",
       });
-      expect(() => new EmailService(prodUnset)).toThrow(
-        "EMAIL_PROVIDER=console is not allowed in production",
+      const disabledService = new EmailService(prodUnset);
+      expect(disabledService.getProvider()).toBe("disabled");
+      expect(disabledService.isConfigured()).toBe(false);
+      await expect(
+        disabledService.sendVerificationEmail("user@example.com", "secret-tok"),
+      ).rejects.toThrow(ServiceUnavailableException);
+
+      const prodNone = createConfig({
+        NODE_ENV: "production",
+        EMAIL_PROVIDER: "none",
+      });
+      expect(new EmailService(prodNone).getProvider()).toBe("disabled");
+
+      const prodResend = createConfig({
+        NODE_ENV: "production",
+        EMAIL_PROVIDER: "resend",
+      });
+      expect(() => new EmailService(prodResend)).toThrow(
+        'Unsupported EMAIL_PROVIDER "resend"',
       );
 
       const invalidDev = createConfig({
@@ -561,36 +579,6 @@ describe("Backend Security Hardening", () => {
       );
     });
 
-    it("requires RESEND_API_KEY and EMAIL_FROM when EMAIL_PROVIDER=resend", () => {
-      const missingKey = createConfig({
-        NODE_ENV: "production",
-        EMAIL_PROVIDER: "resend",
-        EMAIL_FROM: "noreply@meetora.example",
-      });
-      expect(() => new EmailService(missingKey)).toThrow(
-        "RESEND_API_KEY is required when EMAIL_PROVIDER=resend",
-      );
-
-      const missingFrom = createConfig({
-        NODE_ENV: "production",
-        EMAIL_PROVIDER: "resend",
-        RESEND_API_KEY: "re_test_key_placeholder",
-      });
-      expect(() => new EmailService(missingFrom)).toThrow(
-        "EMAIL_FROM is required when EMAIL_PROVIDER=resend",
-      );
-
-      const invalidFrom = createConfig({
-        NODE_ENV: "production",
-        EMAIL_PROVIDER: "resend",
-        RESEND_API_KEY: "re_test_key_placeholder",
-        EMAIL_FROM: "not-an-email",
-      });
-      expect(() => new EmailService(invalidFrom)).toThrow(
-        "EMAIL_FROM must be a valid sender email address",
-      );
-    });
-
     it("requires SMTP credentials when EMAIL_PROVIDER=smtp in production", () => {
       const missingSmtp = createConfig({
         NODE_ENV: "production",
@@ -602,98 +590,30 @@ describe("Backend Security Hardening", () => {
       );
     });
 
-    it("sends verification and password-reset emails via Resend API without logging keys or tokens", async () => {
-      const apiKey = "re_fake_test_secret_value_123";
-      const verifyToken = "verify-raw-token-abc";
-      const resetToken = "reset-raw-token-xyz";
-      const fetchMock = jest
-        .spyOn(global, "fetch")
-        .mockResolvedValue({
-          ok: true,
-          json: async () => ({ id: "email_123" }),
-        } as Response);
-      const logSpy = jest.spyOn(Logger.prototype, "log").mockImplementation();
-
-      const config = createConfig({
-        NODE_ENV: "production",
-        EMAIL_PROVIDER: "resend",
-        RESEND_API_KEY: apiKey,
-        EMAIL_FROM: "noreply@meetora.example",
-        FRONTEND_URL: "https://app.meetora.example/",
-      });
-
-      const service = new EmailService(config);
-      await service.sendVerificationEmail("user@example.com", verifyToken);
-      await service.sendPasswordResetEmail("user@example.com", resetToken);
-
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-      const [verifyUrl, verifyInit] = fetchMock.mock.calls[0];
-      expect(verifyUrl).toBe("https://api.resend.com/emails");
-      expect(verifyInit?.method).toBe("POST");
-      expect((verifyInit?.headers as Record<string, string>).Authorization).toBe(
-        `Bearer ${apiKey}`,
-      );
-      const verifyBody = JSON.parse(String(verifyInit?.body));
-      expect(verifyBody.from).toBe('"Meetora" <noreply@meetora.example>');
-      expect(verifyBody.to).toEqual(["user@example.com"]);
-      expect(verifyBody.subject).toBe("Verify your Meetora account");
-      expect(verifyBody.html).toContain(
-        `https://app.meetora.example/auth/verify-email?token=${verifyToken}`,
-      );
-
-      const [, resetInit] = fetchMock.mock.calls[1];
-      const resetBody = JSON.parse(String(resetInit?.body));
-      expect(resetBody.subject).toBe("Reset your Meetora password");
-      expect(resetBody.text).toContain(
-        `https://app.meetora.example/auth/reset-password?token=${resetToken}`,
-      );
-
-      const combinedLogs = logSpy.mock.calls.flat().join(" ");
-      expect(combinedLogs).not.toContain(apiKey);
-      expect(combinedLogs).not.toContain(verifyToken);
-      expect(combinedLogs).not.toContain(resetToken);
-    });
-
-    it("throws sanitized error on Resend API rejection and network failure without leaking secrets", async () => {
-      const apiKey = "re_fake_test_secret_value_999";
-      const logErrorSpy = jest
-        .spyOn(Logger.prototype, "error")
-        .mockImplementation();
-
-      const config = createConfig({
-        NODE_ENV: "production",
-        EMAIL_PROVIDER: "resend",
-        RESEND_API_KEY: apiKey,
-        EMAIL_FROM: "noreply@meetora.example",
-        FRONTEND_URL: "https://app.meetora.example",
-      });
-      const service = new EmailService(config);
-
-      jest.spyOn(global, "fetch").mockResolvedValueOnce({
-        ok: false,
-        status: 403,
-        statusText: "Forbidden",
-        json: async () => ({
-          message: `Invalid key ${apiKey}`,
-        }),
-      } as Response);
-
-      await expect(
-        service.sendVerificationEmail("user@example.com", "secret-tok-1"),
-      ).rejects.toThrow("Resend email delivery failed (HTTP 403): Invalid key [REDACTED]");
-
-      jest
-        .spyOn(global, "fetch")
-        .mockRejectedValueOnce(new Error(`timeout with ${apiKey} and ?token=secret-tok-2`));
-
-      await expect(
-        service.sendPasswordResetEmail("user@example.com", "secret-tok-2"),
-      ).rejects.toThrow("Failed to send email via Resend: timeout with [REDACTED] and ?token=[REDACTED]");
-
-      const combinedErrors = logErrorSpy.mock.calls.flat().join(" ");
-      expect(combinedErrors).not.toContain(apiKey);
-      expect(combinedErrors).not.toContain("secret-tok-1");
-      expect(combinedErrors).not.toContain("secret-tok-2");
+    it("allows opt-in COOKIE_SAME_SITE=none only in production with Secure=true", () => {
+      const prev = process.env.COOKIE_SAME_SITE;
+      try {
+        process.env.COOKIE_SAME_SITE = "none";
+        const { accessTokenCookieOptions, oauthStateCookieOptions } = require("../auth/utils/cookie.util");
+        expect(accessTokenCookieOptions("production")).toMatchObject({
+          httpOnly: true,
+          secure: true,
+          sameSite: "none",
+        });
+        expect(oauthStateCookieOptions("production")).toMatchObject({
+          httpOnly: true,
+          secure: true,
+          sameSite: "none",
+        });
+        expect(accessTokenCookieOptions("development")).toMatchObject({
+          httpOnly: true,
+          secure: false,
+          sameSite: "lax",
+        });
+      } finally {
+        if (prev === undefined) delete process.env.COOKIE_SAME_SITE;
+        else process.env.COOKIE_SAME_SITE = prev;
+      }
     });
   });
 

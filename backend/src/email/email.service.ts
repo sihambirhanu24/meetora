@@ -1,4 +1,4 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, ServiceUnavailableException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import * as nodemailer from "nodemailer";
 import { escapeHtml, sanitizeExternalUrl } from "../common/utils/security.util";
@@ -13,58 +13,55 @@ function redactTokenValues(text: string): string {
     .replace(/(\/workspaces\/invitations\/)[^\s"'<>]+/gi, "$1[REDACTED]");
 }
 
-function isValidEmailFrom(value: string): boolean {
-  const trimmed = value.trim();
-  const angleMatch = trimmed.match(/<([^<>]+)>$/);
-  const address = (angleMatch ? angleMatch[1] : trimmed).trim();
-  return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(address);
-}
+export type EmailProviderName = "disabled" | "console" | "smtp";
 
-const SUPPORTED_PROVIDERS = new Set(["console", "smtp", "resend"]);
-const RESEND_API_URL = "https://api.resend.com/emails";
-const RESEND_TIMEOUT_MS = 15_000;
+const SUPPORTED_PROVIDERS = new Set<string>(["disabled", "none", "console", "smtp"]);
 
 @Injectable()
 export class EmailService {
   private readonly logger = new Logger(EmailService.name);
-  private readonly emailProvider: string;
+  private readonly emailProvider: EmailProviderName;
   private readonly nodeEnv: string;
-  private readonly resendApiKey?: string;
   private transporter?: nodemailer.Transporter;
 
   constructor(private configService: ConfigService) {
-    const rawProvider = this.configService.get("EMAIL_PROVIDER", "console");
-    this.emailProvider = String(rawProvider ?? "console").trim().toLowerCase() || "console";
-    this.nodeEnv = String(this.configService.get("NODE_ENV", "development")).trim().toLowerCase();
+    this.nodeEnv = String(
+      this.configService.get("NODE_ENV", "development"),
+    )
+      .trim()
+      .toLowerCase();
     const isProduction = this.nodeEnv === "production";
 
-    if (!SUPPORTED_PROVIDERS.has(this.emailProvider)) {
+    const rawProvider = this.configService.get("EMAIL_PROVIDER");
+    const hasExplicitProvider =
+      rawProvider !== undefined && String(rawProvider).trim() !== "";
+    // Production defaults to "disabled" when unset so the server boots cleanly
+    // without requiring any external email provider. Dev/test defaults to "console".
+    const normalized = hasExplicitProvider
+      ? String(rawProvider).trim().toLowerCase()
+      : isProduction
+        ? "disabled"
+        : "console";
+
+    if (!SUPPORTED_PROVIDERS.has(normalized)) {
       throw new Error(
-        `Unsupported EMAIL_PROVIDER "${this.emailProvider}". Expected one of: console, smtp, resend.`,
+        `Unsupported EMAIL_PROVIDER "${normalized}". Expected one of: disabled, console, smtp.`,
       );
     }
 
-    if (isProduction && this.emailProvider === "console") {
+    const resolved: EmailProviderName =
+      normalized === "none" ? "disabled" : (normalized as EmailProviderName);
+
+    if (isProduction && resolved === "console") {
       throw new Error("EMAIL_PROVIDER=console is not allowed in production");
     }
 
-    if (this.emailProvider === "resend") {
-      const apiKey = String(this.configService.get("RESEND_API_KEY", "")).trim();
-      const emailFrom = String(this.configService.get("EMAIL_FROM", "")).trim();
+    this.emailProvider = resolved;
 
-      if (!apiKey) {
-        throw new Error("RESEND_API_KEY is required when EMAIL_PROVIDER=resend");
-      }
-      if (!emailFrom) {
-        throw new Error("EMAIL_FROM is required when EMAIL_PROVIDER=resend");
-      }
-      if (!isValidEmailFrom(emailFrom)) {
-        throw new Error(
-          "EMAIL_FROM must be a valid sender email address (e.g. noreply@domain.com or \"Meetora\" <noreply@domain.com>)",
-        );
-      }
-
-      this.resendApiKey = apiKey;
+    if (this.emailProvider === "disabled") {
+      this.logger.log(
+        "Email delivery is disabled (EMAIL_PROVIDER=disabled). Auth and OAuth remain available.",
+      );
     } else if (this.emailProvider === "smtp") {
       const smtpHost = String(this.configService.get("SMTP_HOST", "")).trim();
       const smtpUser = String(this.configService.get("SMTP_USER", "")).trim();
@@ -105,6 +102,14 @@ export class EmailService {
     }
   }
 
+  getProvider(): EmailProviderName {
+    return this.emailProvider;
+  }
+
+  isConfigured(): boolean {
+    return this.emailProvider !== "disabled";
+  }
+
   private getFrontendUrl(): string {
     const raw = String(
       this.configService.get("FRONTEND_URL", ""),
@@ -130,7 +135,16 @@ export class EmailService {
     return `"Meetora" <${raw}>`;
   }
 
+  private assertConfigured(): void {
+    if (this.emailProvider === "disabled") {
+      throw new ServiceUnavailableException(
+        "Email delivery is not configured on this server.",
+      );
+    }
+  }
+
   async sendVerificationEmail(to: string, token: string) {
+    this.assertConfigured();
     const frontendUrl = this.getFrontendUrl();
     const verificationLink = `${frontendUrl}/auth/verify-email?token=${encodeURIComponent(token)}`;
     const safeLink = escapeHtml(verificationLink);
@@ -161,6 +175,7 @@ export class EmailService {
   }
 
   async sendPasswordResetEmail(to: string, token: string) {
+    this.assertConfigured();
     const frontendUrl = this.getFrontendUrl();
     const resetLink = `${frontendUrl}/auth/reset-password?token=${encodeURIComponent(token)}`;
     const safeLink = escapeHtml(resetLink);
@@ -355,87 +370,17 @@ export class EmailService {
     await this.sendEmail(mailOptions);
   }
 
-  private async sendViaResend(mailOptions: nodemailer.SendMailOptions) {
-    const safeSubject = stripHeaderNewlines(String(mailOptions.subject || ""));
-    const recipients = (
-      Array.isArray(mailOptions.to) ? mailOptions.to : [mailOptions.to]
-    )
-      .map((r) => String(r ?? "").trim())
-      .filter(Boolean);
-
-    let response: Response;
-    try {
-      response = await fetch(RESEND_API_URL, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.resendApiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: String(mailOptions.from || this.getFromAddress()),
-          to: recipients,
-          subject: safeSubject,
-          ...(typeof mailOptions.text === "string"
-            ? { text: mailOptions.text }
-            : {}),
-          ...(typeof mailOptions.html === "string"
-            ? { html: mailOptions.html }
-            : {}),
-        }),
-        signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
-      });
-    } catch (error) {
-      const rawMessage =
-        error instanceof Error ? error.message : "Network error";
-      const safeMessage = this.redactSecrets(rawMessage);
-      this.logger.error(
-        `[resend email] request failed subject="${safeSubject}" error="${safeMessage}"`,
-      );
-      throw new Error(`Failed to send email via Resend: ${safeMessage}`);
-    }
-
-    const body = await response.json().catch(() => null);
-
-    if (!response.ok) {
-      const apiError =
-        body && typeof body === "object" && "message" in body
-          ? String((body as { message?: unknown }).message || "Request rejected")
-          : response.statusText || "Request rejected";
-      const safeError = this.redactSecrets(apiError);
-      this.logger.error(
-        `[resend email] delivery rejected status=${response.status} subject="${safeSubject}" error="${safeError}"`,
-      );
-      throw new Error(
-        `Resend email delivery failed (HTTP ${response.status}): ${safeError}`,
-      );
-    }
-
-    const messageId =
-      body && typeof body === "object" && "id" in body
-        ? String((body as { id?: unknown }).id ?? "none")
-        : "none";
-    this.logger.log(
-      `[resend email] subject="${safeSubject}" id=${messageId}`,
-    );
-
-    return { messageId };
-  }
-
-  private redactSecrets(text: string): string {
-    let sanitized = redactTokenValues(text);
-    if (this.resendApiKey) {
-      sanitized = sanitized.split(this.resendApiKey).join("[REDACTED]");
-    }
-    return sanitized;
-  }
-
   private async sendEmail(mailOptions: nodemailer.SendMailOptions) {
-    if (this.emailProvider === "resend") {
-      return this.sendViaResend(mailOptions);
+    if (this.emailProvider === "disabled") {
+      throw new ServiceUnavailableException(
+        "Email delivery is not configured on this server.",
+      );
     }
 
     if (!this.transporter) {
-      throw new Error("Email transporter is not initialized");
+      throw new ServiceUnavailableException(
+        "Email transporter is not initialized.",
+      );
     }
 
     const info = await this.transporter.sendMail(mailOptions);

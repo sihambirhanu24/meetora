@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { CheckCircle2, Mail, User as UserIcon } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Mail, User as UserIcon } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { PasswordInput } from '@/components/ui/password-input'
 import { Button } from '@/components/ui/button'
@@ -32,6 +32,7 @@ export function SignUpView() {
 
   const [formError, setFormError] = React.useState<string | null>(null)
   const [registeredEmail, setRegisteredEmail] = React.useState<string | null>(null)
+  const [verificationEmailSent, setVerificationEmailSent] = React.useState(true)
   const [cooldown, setCooldown] = React.useState(0)
 
   React.useEffect(() => {
@@ -68,14 +69,15 @@ export function SignUpView() {
     const normalizedEmail = values.email.trim().toLowerCase()
 
     try {
-      await registerUser({
+      const result = await registerUser({
         firstName: values.firstName.trim(),
         lastName: values.lastName.trim(),
         email: normalizedEmail,
         password: values.password,
       })
+      setVerificationEmailSent(result?.emailSent !== false)
       setRegisteredEmail(normalizedEmail)
-      setCooldown(RESEND_COOLDOWN_SECONDS)
+      setCooldown(result?.emailSent === false ? 0 : RESEND_COOLDOWN_SECONDS)
     } catch (error) {
       const parsed = extractApiError(error, 'Could not create your account.')
       if (parsed.status === 409) {
@@ -115,22 +117,53 @@ export function SignUpView() {
   if (registeredEmail) {
     return (
       <AuthShell
-        eyebrow="Almost there"
-        title="Check your email"
-        description="We sent a verification link to finish activating your account."
+        eyebrow={verificationEmailSent ? 'Almost there' : 'Account created'}
+        title={
+          verificationEmailSent
+            ? 'Check your email'
+            : 'Verification email not sent'
+        }
+        description={
+          verificationEmailSent
+            ? 'We sent a verification link to finish activating your account.'
+            : 'Your account is ready, but email delivery failed right now.'
+        }
       >
         <div className="flex flex-col items-center gap-4 text-center">
-          <span className="inline-flex size-14 items-center justify-center rounded-2xl border border-success/25 bg-success-soft text-success">
-            <CheckCircle2 className="size-7" aria-hidden="true" />
+          <span
+            className={
+              verificationEmailSent
+                ? 'inline-flex size-14 items-center justify-center rounded-2xl border border-success/25 bg-success-soft text-success'
+                : 'inline-flex size-14 items-center justify-center rounded-2xl border border-warning/30 bg-warning-soft text-warning-foreground'
+            }
+          >
+            {verificationEmailSent ? (
+              <CheckCircle2 className="size-7" aria-hidden="true" />
+            ) : (
+              <AlertTriangle className="size-7" aria-hidden="true" />
+            )}
           </span>
 
           <p className="text-sm leading-relaxed text-ink-secondary">
-            A verification link was sent to{' '}
-            <strong className="font-semibold text-ink-primary">
-              {registeredEmail}
-            </strong>
-            . Click the link inside to unlock meetings, workspaces, and
-            invitations.
+            {verificationEmailSent ? (
+              <>
+                A verification link was sent to{' '}
+                <strong className="font-semibold text-ink-primary">
+                  {registeredEmail}
+                </strong>
+                . Click the link inside to unlock meetings, workspaces, and
+                invitations.
+              </>
+            ) : (
+              <>
+                We created your account for{' '}
+                <strong className="font-semibold text-ink-primary">
+                  {registeredEmail}
+                </strong>
+                , but could not send the verification email yet. You can sign in
+                now and resend the verification email later.
+              </>
+            )}
           </p>
 
           <div className="mt-2 flex w-full flex-col gap-2.5">
