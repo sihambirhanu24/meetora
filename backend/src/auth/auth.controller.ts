@@ -37,13 +37,13 @@ import {
   OAUTH_STATE_COOKIE,
   OAUTH_LINK_INTENT_COOKIE,
   OAUTH_LINK_MAX_AGE_MS,
-  OAUTH_COOKIE_PATH,
   accessTokenCookieOptions,
   refreshTokenCookieOptions,
   csrfTokenCookieOptions,
   clearAccessTokenCookieOptions,
   clearRefreshTokenCookieOptions,
   clearCsrfTokenCookieOptions,
+  clearOAuthCookieOptions,
   oauthStateCookieOptions,
 } from "./utils/cookie.util";
 import { generateOpaqueToken, hashToken, safeEqual } from "./utils/token.util";
@@ -58,10 +58,10 @@ export class AuthController {
   ) {}
 
   private getFrontendUrl(): string {
-    return this.configService.get<string>(
-      "FRONTEND_URL",
-      "http://localhost:3002",
-    );
+    return this.configService
+      .get<string>("FRONTEND_URL", "http://localhost:3002")
+      .trim()
+      .replace(/\/+$/, "");
   }
 
   private getNodeEnv(): string {
@@ -69,19 +69,9 @@ export class AuthController {
   }
 
   private clearOAuthCookies(response: Response): void {
-    const env = this.getNodeEnv();
-    response.clearCookie(OAUTH_STATE_COOKIE, {
-      httpOnly: true,
-      secure: env === "production",
-      sameSite: "lax",
-      path: OAUTH_COOKIE_PATH,
-    });
-    response.clearCookie(OAUTH_LINK_INTENT_COOKIE, {
-      httpOnly: true,
-      secure: env === "production",
-      sameSite: "lax",
-      path: OAUTH_COOKIE_PATH,
-    });
+    const clearOpts = clearOAuthCookieOptions(this.getNodeEnv());
+    response.clearCookie(OAUTH_STATE_COOKIE, clearOpts);
+    response.clearCookie(OAUTH_LINK_INTENT_COOKIE, clearOpts);
   }
 
   private issueCsrfToken(response: Response): string {
@@ -130,6 +120,27 @@ export class AuthController {
     // Always clear one-time OAuth cookies immediately
     this.clearOAuthCookies(response);
 
+    const oauthError =
+      typeof req.query?.error === "string" ? req.query.error : "";
+    if (oauthError) {
+      const allowedQueryErrors = new Set([
+        "google_email_unverified",
+        "google_missing_provider_id",
+      ]);
+      const safeCode =
+        oauthError === "access_denied"
+          ? "oauth_cancelled"
+          : allowedQueryErrors.has(oauthError)
+            ? oauthError
+            : "oauth_failed";
+      if (linkIntent) {
+        return response.redirect(
+          `${frontendUrl}/settings?tab=security&error=${safeCode}`,
+        );
+      }
+      return response.redirect(`${frontendUrl}/auth/sign-in?error=${safeCode}`);
+    }
+
     if (
       !queryState ||
       !storedStateHash ||
@@ -137,6 +148,14 @@ export class AuthController {
     ) {
       return response.redirect(
         `${frontendUrl}/auth/sign-in?error=oauth_state_invalid`,
+      );
+    }
+
+    if (!req.user) {
+      return response.redirect(
+        linkIntent
+          ? `${frontendUrl}/settings?tab=security&error=oauth_failed`
+          : `${frontendUrl}/auth/sign-in?error=oauth_failed`,
       );
     }
 

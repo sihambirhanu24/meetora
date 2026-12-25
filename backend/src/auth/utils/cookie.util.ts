@@ -19,35 +19,51 @@ function isProd(nodeEnv?: string): boolean {
 }
 
 /**
- * Decision D2:
- * - Production: app.<domain> & api.<domain> share eTLD+1 -> HttpOnly, Secure, SameSite=Lax
- * - Local dev: localhost:3002 & localhost:3001 -> HttpOnly, Secure=false, SameSite=Lax
+ * Resolves cookie SameSite policy.
+ * - Default ("lax"): recommended for same-site subdomains (app.<domain> & api.<domain>)
+ *   and local development (localhost:3002 & localhost:3001).
+ * - Optional "none": allowed ONLY in HTTPS production (always paired with Secure=true)
+ *   for cross-site interim deployments (e.g. vercel.app <-> onrender.com). Note that
+ *   Safari ITP and strict browser privacy settings still block third-party cookies.
  */
+export function resolveSameSite(nodeEnv?: string): "lax" | "none" {
+  const configured = (process.env.COOKIE_SAME_SITE || "lax")
+    .trim()
+    .toLowerCase();
+  if (configured === "none" && isProd(nodeEnv)) {
+    return "none";
+  }
+  return "lax";
+}
+
 export function accessTokenCookieOptions(nodeEnv?: string): CookieOptions {
+  const sameSite = resolveSameSite(nodeEnv);
   return {
     httpOnly: true,
-    secure: isProd(nodeEnv),
-    sameSite: "lax",
+    secure: isProd(nodeEnv) || sameSite === "none",
+    sameSite,
     path: "/",
     maxAge: ACCESS_TOKEN_MAX_AGE_MS,
   };
 }
 
 export function refreshTokenCookieOptions(nodeEnv?: string): CookieOptions {
+  const sameSite = resolveSameSite(nodeEnv);
   return {
     httpOnly: true,
-    secure: isProd(nodeEnv),
-    sameSite: "lax",
+    secure: isProd(nodeEnv) || sameSite === "none",
+    sameSite,
     path: REFRESH_COOKIE_PATH,
     maxAge: REFRESH_TOKEN_MAX_AGE_MS,
   };
 }
 
 export function clearAccessTokenCookieOptions(nodeEnv?: string): CookieOptions {
+  const sameSite = resolveSameSite(nodeEnv);
   return {
     httpOnly: true,
-    secure: isProd(nodeEnv),
-    sameSite: "lax",
+    secure: isProd(nodeEnv) || sameSite === "none",
+    sameSite,
     path: "/",
   };
 }
@@ -55,10 +71,11 @@ export function clearAccessTokenCookieOptions(nodeEnv?: string): CookieOptions {
 export function clearRefreshTokenCookieOptions(
   nodeEnv?: string,
 ): CookieOptions {
+  const sameSite = resolveSameSite(nodeEnv);
   return {
     httpOnly: true,
-    secure: isProd(nodeEnv),
-    sameSite: "lax",
+    secure: isProd(nodeEnv) || sameSite === "none",
+    sameSite,
     path: REFRESH_COOKIE_PATH,
   };
 }
@@ -67,12 +84,23 @@ export function oauthStateCookieOptions(
   nodeEnv?: string,
   maxAge = OAUTH_FLOW_MAX_AGE_MS,
 ): CookieOptions {
+  const sameSite = resolveSameSite(nodeEnv);
   return {
     httpOnly: true,
-    secure: isProd(nodeEnv),
-    sameSite: "lax",
+    secure: isProd(nodeEnv) || sameSite === "none",
+    sameSite,
     path: OAUTH_COOKIE_PATH,
     maxAge,
+  };
+}
+
+export function clearOAuthCookieOptions(nodeEnv?: string): CookieOptions {
+  const sameSite = resolveSameSite(nodeEnv);
+  return {
+    httpOnly: true,
+    secure: isProd(nodeEnv) || sameSite === "none",
+    sameSite,
+    path: OAUTH_COOKIE_PATH,
   };
 }
 
@@ -82,20 +110,22 @@ export function oauthStateCookieOptions(
  * in GET /api/auth/csrf JSON for cross-subdomain app.<domain> -> api.<domain>.
  */
 export function csrfTokenCookieOptions(nodeEnv?: string): CookieOptions {
+  const sameSite = resolveSameSite(nodeEnv);
   return {
     httpOnly: false,
-    secure: isProd(nodeEnv),
-    sameSite: "lax",
+    secure: isProd(nodeEnv) || sameSite === "none",
+    sameSite,
     path: "/",
     maxAge: REFRESH_TOKEN_MAX_AGE_MS,
   };
 }
 
 export function clearCsrfTokenCookieOptions(nodeEnv?: string): CookieOptions {
+  const sameSite = resolveSameSite(nodeEnv);
   return {
     httpOnly: false,
-    secure: isProd(nodeEnv),
-    sameSite: "lax",
+    secure: isProd(nodeEnv) || sameSite === "none",
+    sameSite,
     path: "/",
   };
 }

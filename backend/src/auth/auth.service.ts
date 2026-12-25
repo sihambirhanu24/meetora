@@ -1,9 +1,11 @@
 import {
   Injectable,
+  Logger,
   UnauthorizedException,
   ConflictException,
   BadRequestException,
   NotFoundException,
+  ServiceUnavailableException,
   HttpException,
   HttpStatus,
   Optional,
@@ -37,6 +39,8 @@ const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private prisma: PrismaService,
     private jwtService: JwtService,
@@ -308,14 +312,36 @@ export class AuthService {
       },
     });
 
-    await this.emailService.sendVerificationEmail(
-      user.email,
-      rawVerificationToken,
-    );
+    const emailConfigured =
+      typeof this.emailService.isConfigured === "function"
+        ? this.emailService.isConfigured()
+        : true;
+    let emailSent = false;
+
+    if (emailConfigured) {
+      try {
+        await this.emailService.sendVerificationEmail(
+          user.email,
+          rawVerificationToken,
+        );
+        emailSent = true;
+      } catch (error) {
+        this.logger.warn(
+          `Verification email delivery failed during registration (userId=${user.id}): ${
+            error instanceof Error ? error.name : "UnknownError"
+          }`,
+        );
+      }
+    }
 
     return {
-      message:
-        "Registration successful. Please check your email to verify your account.",
+      message: emailSent
+        ? "Registration successful. Please check your email to verify your account."
+        : emailConfigured
+          ? "Account created, but we could not send the verification email right now. Please sign in and use 'Resend verification' to try again."
+          : "Account created. Email verification delivery is currently unavailable on this server.",
+      emailSent,
+      emailProviderConfigured: emailConfigured,
       user: this.sanitizeUser(user),
     };
   }
@@ -357,6 +383,15 @@ export class AuthService {
   }
 
   async resendVerificationEmail(email: string) {
+    if (
+      typeof this.emailService.isConfigured === "function" &&
+      !this.emailService.isConfigured()
+    ) {
+      throw new ServiceUnavailableException(
+        "Email delivery is not configured on this server. Verification emails are currently unavailable.",
+      );
+    }
+
     const normalizedEmail = email.toLowerCase().trim();
     const genericMessage =
       "If an unverified account exists for that email, a verification link has been sent.";
@@ -510,6 +545,15 @@ export class AuthService {
   // ==================== PASSWORD RESET & CHANGE ====================
 
   async forgotPassword(forgotPasswordDto: ForgotPasswordDto) {
+    if (
+      typeof this.emailService.isConfigured === "function" &&
+      !this.emailService.isConfigured()
+    ) {
+      throw new ServiceUnavailableException(
+        "Email delivery is not configured on this server. Password reset emails are currently unavailable.",
+      );
+    }
+
     const normalizedEmail = forgotPasswordDto.email.toLowerCase().trim();
     const genericMessage =
       "If an account exists, password reset instructions have been sent.";

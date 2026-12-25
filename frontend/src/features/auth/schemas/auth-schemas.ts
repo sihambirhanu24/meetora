@@ -97,6 +97,8 @@ export const OAUTH_ERROR_MESSAGES: Record<string, string> = {
     'Your Google linking request expired. Please confirm your password in Settings and try again.',
   oauth_link_invalid:
     'Could not complete Google account linking. Please try again.',
+  oauth_cancelled:
+    'Google sign-in was cancelled. You can try again anytime or sign in with email.',
   oauth_failed:
     'Google sign-in could not be completed. Please try again or sign in with email.',
 }

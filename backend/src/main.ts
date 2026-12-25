@@ -7,29 +7,60 @@ import { LoggingInterceptor } from "./common/interceptors/logging.interceptor";
 import { createSecurityHeadersMiddleware } from "./common/middleware/security-headers.middleware";
 import { createCsrfMiddleware } from "./common/middleware/csrf.middleware";
 
+function assertProductionEnv(): void {
+  const frontendUrl = (process.env.FRONTEND_URL || "").trim();
+  if (!frontendUrl || !frontendUrl.startsWith("https://")) {
+    throw new Error(
+      "FRONTEND_URL must be configured with https:// in production",
+    );
+  }
+
+  const databaseUrl = (process.env.DATABASE_URL || "").trim();
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL is required in production");
+  }
+  let parsedDbUrl: URL;
+  try {
+    parsedDbUrl = new URL(databaseUrl);
+  } catch {
+    throw new Error("DATABASE_URL is not a valid PostgreSQL connection URL");
+  }
+  if (
+    parsedDbUrl.protocol !== "postgresql:" &&
+    parsedDbUrl.protocol !== "postgres:"
+  ) {
+    throw new Error("DATABASE_URL must use postgresql:// or postgres:// protocol");
+  }
+  if (
+    parsedDbUrl.hostname === "localhost" ||
+    parsedDbUrl.hostname === "127.0.0.1" ||
+    parsedDbUrl.hostname === "::1"
+  ) {
+    throw new Error("DATABASE_URL must not point to localhost in production");
+  }
+
+  const rawEmailProvider = (process.env.EMAIL_PROVIDER || "")
+    .trim()
+    .toLowerCase();
+  if (rawEmailProvider === "console") {
+    throw new Error("EMAIL_PROVIDER=console is not allowed in production");
+  }
+}
+
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
   const isProduction = process.env.NODE_ENV === "production";
+  if (isProduction) {
+    assertProductionEnv();
+  }
+
+  const app = await NestFactory.create(AppModule);
   const httpInstance = app.getHttpAdapter().getInstance();
 
   // Disable X-Powered-By header
   httpInstance.disable("x-powered-by");
 
-  // Validate critical production transport configuration (fail fast)
   const frontendUrl = process.env.FRONTEND_URL;
   if (isProduction) {
-    if (!frontendUrl || !frontendUrl.startsWith("https://")) {
-      throw new Error(
-        "FRONTEND_URL must be configured with https:// in production",
-      );
-    }
-    const emailProvider =
-      (process.env.EMAIL_PROVIDER || "console").trim().toLowerCase() || "console";
-    if (emailProvider === "console") {
-      throw new Error(
-        "EMAIL_PROVIDER=console is not allowed in production",
-      );
-    }
     // Trust single reverse proxy (Render) so req.ip & x-forwarded-proto are accurate
     httpInstance.set("trust proxy", 1);
   }

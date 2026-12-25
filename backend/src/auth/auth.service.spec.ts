@@ -5,6 +5,7 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  ServiceUnavailableException,
   HttpException,
   HttpStatus,
 } from "@nestjs/common";
@@ -13,11 +14,13 @@ import { ConfigService } from "@nestjs/config";
 import { AccountStatus } from "@prisma/client";
 import * as bcrypt from "bcrypt";
 import { AuthService } from "./auth.service";
+import { AuthController } from "./auth.controller";
 import { PrismaService } from "../prisma/prisma.service";
 import { EmailService } from "../email/email.service";
 import { VerifiedEmailGuard } from "./guards/verified-email.guard";
 import { hashToken, safeEqual } from "./utils/token.util";
 import {
+  OAUTH_STATE_COOKIE,
   accessTokenCookieOptions,
   refreshTokenCookieOptions,
 } from "./utils/cookie.util";
@@ -69,6 +72,7 @@ describe("AuthService & Auth Security", () => {
   };
 
   const mockEmailService = {
+    isConfigured: jest.fn(() => true),
     sendVerificationEmail: jest.fn(),
     sendPasswordResetEmail: jest.fn(),
   };
@@ -161,6 +165,29 @@ describe("AuthService & Auth Security", () => {
       // DB stores SHA-256 hash, NEVER raw emailed token
       expect(createData.emailVerificationToken).toBe(hashToken(emailedToken));
       expect(createData.emailVerificationToken).not.toBe(emailedToken);
+      expect(result.emailSent).toBe(true);
+    });
+
+    it("should still return account with emailSent=false when verification email delivery fails", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue(null);
+      mockPrismaService.user.create.mockImplementation(({ data }: any) =>
+        Promise.resolve({
+          id: "2",
+          ...data,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }),
+      );
+      (bcrypt.hash as jest.Mock).mockResolvedValue("hashedPassword");
+      mockEmailService.sendVerificationEmail.mockRejectedValueOnce(
+        new Error("Resend email delivery failed (HTTP 403)"),
+      );
+
+      const result = await service.register(registerDto);
+
+      expect(result.emailSent).toBe(false);
+      expect(result.message).toContain("could not send the verification email");
+      expect(result.user.emailVerified).toBe(false);
     });
 
     it("should normalize email to lowercase before storing", async () => {
@@ -1035,6 +1062,137 @@ describe("AuthService & Auth Security", () => {
       expect(validatePasswordStrength("My-Pass_2026")).toBe(true);
       expect(validatePasswordStrength("Weak pass1!")).toBe(false);
       expect(validatePasswordStrength("PASSWORD!!!")).toBe(false);
+    });
+  });
+
+  // ─────────────────────────────────────────────
+  // Disabled Email Provider & Google Callback
+  // ─────────────────────────────────────────────
+  describe("optional email disabled mode & Google OAuth callback", () => {
+    it("handles register, resendVerification, and forgotPassword honestly when email is disabled", async () => {
+      mockEmailService.isConfigured.mockReturnValue(false);
+      mockPrismaService.user.findUnique.mockResolvedValue(null);
+      mockPrismaService.user.create.mockImplementation(({ data }: any) =>
+        Promise.resolve({
+          id: "u-no-mail",
+          ...data,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }),
+      );
+      (bcrypt.hash as jest.Mock).mockResolvedValue("hashedPassword");
+
+      const reg = await service.register({
+        email: "nomail@example.com",
+        password: "Password123!",
+        firstName: "No",
+        lastName: "Mail",
+      });
+      expect(reg.emailSent).toBe(false);
+      expect(reg.emailProviderConfigured).toBe(false);
+      expect(reg.user.emailVerified).toBe(false);
+      expect(mockEmailService.sendVerificationEmail).not.toHaveBeenCalled();
+
+      await expect(
+        service.resendVerificationEmail("nomail@example.com"),
+      ).rejects.toThrow(ServiceUnavailableException);
+
+      mockPrismaService.user.findUnique.mockClear();
+      await expect(
+        service.forgotPassword({ email: "nomail@example.com" }),
+      ).rejects.toThrow(ServiceUnavailableException);
+      expect(mockPrismaService.user.findUnique).not.toHaveBeenCalled();
+
+      mockEmailService.isConfigured.mockReturnValue(true);
+    });
+
+    it("redirects cleanly on cancelled Google consent, missing user, and successful login without double slashes", async () => {
+      const cfg: any = {
+        get: jest.fn((key: string, def?: any) => {
+          if (key === "FRONTEND_URL") return "https://app.meetora.example///";
+          if (key === "NODE_ENV") return "production";
+          return def;
+        }),
+      };
+      const controller = new AuthController(service, cfg);
+      const makeRes = () => ({
+        cookie: jest.fn(),
+        clearCookie: jest.fn(),
+        redirect: jest.fn(),
+      });
+
+      // Cancelled consent
+      const cancelRes = makeRes();
+      await controller.googleAuthCallback(
+        {
+          query: { error: "access_denied" },
+          cookies: {},
+          headers: {},
+        } as any,
+        cancelRes as any,
+      );
+      expect(cancelRes.clearCookie).toHaveBeenCalledTimes(2);
+      expect(cancelRes.redirect).toHaveBeenCalledWith(
+        "https://app.meetora.example/auth/sign-in?error=oauth_cancelled",
+      );
+
+      // Missing user after state check
+      const missingUserRes = makeRes();
+      const rawState = "state-value-123";
+      await controller.googleAuthCallback(
+        {
+          query: { state: rawState },
+          cookies: { [OAUTH_STATE_COOKIE]: hashToken(rawState) },
+          headers: {},
+          user: undefined,
+        } as any,
+        missingUserRes as any,
+      );
+      expect(missingUserRes.redirect).toHaveBeenCalledWith(
+        "https://app.meetora.example/auth/sign-in?error=oauth_failed",
+      );
+
+      // Existing account conflict
+      jest
+        .spyOn(service, "googleLogin")
+        .mockRejectedValueOnce(
+          new ConflictException("account_exists_link_required"),
+        );
+      const conflictRes = makeRes();
+      await controller.googleAuthCallback(
+        {
+          query: { state: rawState },
+          cookies: { [OAUTH_STATE_COOKIE]: hashToken(rawState) },
+          headers: {},
+          user: { providerId: "g-1", email: "a@example.com", emailVerified: true },
+        } as any,
+        conflictRes as any,
+      );
+      expect(conflictRes.redirect).toHaveBeenCalledWith(
+        "https://app.meetora.example/auth/sign-in?error=account_exists_link_required",
+      );
+
+      // Successful login redirects without double slashes and sets cookies
+      jest.spyOn(service, "googleLogin").mockResolvedValueOnce({
+        accessToken: "jwt-access",
+        refreshToken: "raw-refresh",
+        sessionId: "sid-1",
+        user: { id: "u-1" } as any,
+      });
+      const okRes = makeRes();
+      await controller.googleAuthCallback(
+        {
+          query: { state: rawState },
+          cookies: { [OAUTH_STATE_COOKIE]: hashToken(rawState) },
+          headers: { "user-agent": "jest" },
+          user: { providerId: "g-2", email: "new@example.com", emailVerified: true },
+        } as any,
+        okRes as any,
+      );
+      expect(okRes.cookie).toHaveBeenCalledTimes(3);
+      expect(okRes.redirect).toHaveBeenCalledWith(
+        "https://app.meetora.example/dashboard?google_login=success",
+      );
     });
   });
 });

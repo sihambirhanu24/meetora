@@ -35,4 +35,31 @@ export class GoogleAuthGuard extends AuthGuard("google") {
       session: false,
     };
   }
+
+  /**
+   * Allow AuthController.googleAuthCallback to redirect cleanly on cancelled
+   * consent or OAuth errors instead of rendering a raw JSON 401 response.
+   */
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const req = context.switchToHttp().getRequest<Request>();
+    if (req.path.endsWith("/callback") && req.query?.error) {
+      return true;
+    }
+    return (await super.canActivate(context)) as boolean;
+  }
+
+  handleRequest(err: any, user: any, _info: any, context: ExecutionContext) {
+    const req = context.switchToHttp().getRequest<Request>();
+    if (req.path.endsWith("/callback") && (err || !user)) {
+      req.query = {
+        ...req.query,
+        error:
+          typeof req.query?.error === "string"
+            ? req.query.error
+            : err?.message || "oauth_failed",
+      };
+      return null;
+    }
+    return user;
+  }
 }

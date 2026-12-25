@@ -11,6 +11,8 @@ import { Button } from '@/components/ui/button'
 import { ThemeToggle } from '@/components/ui/theme-toggle'
 import { BrandLogo } from '@/components/layout/brand-logo'
 
+import { getApiBaseUrl } from '@/lib/config/env'
+
 const NAV_LINKS = [
   { label: 'Features', href: '#features' },
   { label: 'How it works', href: '#how-it-works' },
@@ -34,8 +36,7 @@ export function LandingNavbar() {
   // "Go to Dashboard" while visitors never experience an automatic redirect.
   React.useEffect(() => {
     let active = true
-    const apiBase =
-      process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api'
+    const apiBase = getApiBaseUrl()
 
     fetch(`${apiBase}/auth/me`, {
       method: 'GET',
