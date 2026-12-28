@@ -44,7 +44,10 @@ import { ErrorState, InlineErrorBanner } from '@/components/ui/error-state'
 import { toast } from '@/components/ui/toaster'
 import { PasswordStrengthMeter } from '@/features/auth/components/password-strength-meter'
 import { authApi } from '@/features/auth/api/auth-api'
-import { AUTH_QUERY_KEY } from '@/features/auth/hooks/use-auth'
+import {
+  AUTH_QUERY_KEY,
+  useAuthCapabilities,
+} from '@/features/auth/hooks/use-auth'
 import { getSafeOAuthErrorMessage } from '@/features/auth/schemas/auth-schemas'
 import type { SessionItem, User } from '@/features/auth/types'
 import { profileApi } from '@/features/profile/api/profile-api'
@@ -110,6 +113,7 @@ export function SecuritySettingsPanel({ user }: SecuritySettingsPanelProps) {
 
   const hasPassword = user.hasPassword !== false
   const isGoogleLinked = Boolean(user.googleLinked)
+  const { emailDeliveryConfigured, capabilitiesLoaded } = useAuthCapabilities()
 
   // --- Email Verification ---
   const [resendingEmail, setResendingEmail] = React.useState(false)
@@ -378,7 +382,7 @@ export function SecuritySettingsPanel({ user }: SecuritySettingsPanelProps) {
                 </Badge>
               )}
             </div>
-            {!user.emailVerified ? (
+            {!user.emailVerified && emailDeliveryConfigured ? (
               <Button
                 type="button"
                 variant="secondary"
@@ -393,6 +397,28 @@ export function SecuritySettingsPanel({ user }: SecuritySettingsPanelProps) {
               </Button>
             ) : null}
           </div>
+          {!user.emailVerified && capabilitiesLoaded && !emailDeliveryConfigured ? (
+            <div
+              role="status"
+              className="mt-3 flex items-start gap-2.5 rounded-xl border border-warning/30 bg-warning-soft px-3.5 py-2.5 text-xs leading-relaxed text-warning-foreground"
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+              <div className="space-y-1">
+                <p>
+                  Email delivery is currently unavailable on this server, so
+                  verification emails cannot be sent right now. Your account
+                  remains unverified and restricted actions stay protected until
+                  an email provider is configured.
+                </p>
+                {!isGoogleLinked ? (
+                  <p className="text-warning-foreground/90">
+                    New accounts created via Google Sign-In are verified
+                    automatically through Google.
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 

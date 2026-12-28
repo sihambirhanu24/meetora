@@ -33,6 +33,7 @@ export function SignUpView() {
   const [formError, setFormError] = React.useState<string | null>(null)
   const [registeredEmail, setRegisteredEmail] = React.useState<string | null>(null)
   const [verificationEmailSent, setVerificationEmailSent] = React.useState(true)
+  const [emailProviderConfigured, setEmailProviderConfigured] = React.useState(true)
   const [cooldown, setCooldown] = React.useState(0)
 
   React.useEffect(() => {
@@ -76,6 +77,7 @@ export function SignUpView() {
         password: values.password,
       })
       setVerificationEmailSent(result?.emailSent !== false)
+      setEmailProviderConfigured(result?.emailProviderConfigured !== false)
       setRegisteredEmail(normalizedEmail)
       setCooldown(result?.emailSent === false ? 0 : RESEND_COOLDOWN_SECONDS)
     } catch (error) {
@@ -154,6 +156,16 @@ export function SignUpView() {
                 . Click the link inside to unlock meetings, workspaces, and
                 invitations.
               </>
+            ) : !emailProviderConfigured ? (
+              <>
+                We created your account for{' '}
+                <strong className="font-semibold text-ink-primary">
+                  {registeredEmail}
+                </strong>
+                . Email verification delivery is currently unavailable on this
+                server, so your account remains unverified until email delivery
+                is configured.
+              </>
             ) : (
               <>
                 We created your account for{' '}
@@ -179,18 +191,20 @@ export function SignUpView() {
               </Link>
             </Button>
 
-            <Button
-              variant="secondary"
-              size="md"
-              className="w-full"
-              onClick={handleResend}
-              isLoading={resendVerificationMutation.isPending}
-              disabled={cooldown > 0}
-            >
-              {cooldown > 0
-                ? `Resend verification email in ${cooldown}s`
-                : 'Resend verification email'}
-            </Button>
+            {emailProviderConfigured ? (
+              <Button
+                variant="secondary"
+                size="md"
+                className="w-full"
+                onClick={handleResend}
+                isLoading={resendVerificationMutation.isPending}
+                disabled={cooldown > 0}
+              >
+                {cooldown > 0
+                  ? `Resend verification email in ${cooldown}s`
+                  : 'Resend verification email'}
+              </Button>
+            ) : null}
           </div>
         </div>
       </AuthShell>

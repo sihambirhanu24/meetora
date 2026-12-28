@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import { InlineErrorBanner } from '@/components/ui/error-state'
 import { toast } from '@/components/ui/toaster'
 import { extractApiError } from '@/lib/api/error'
-import { useAuth } from '../hooks/use-auth'
+import { useAuth, useAuthCapabilities } from '../hooks/use-auth'
 import {
   resendVerificationSchema,
   type ResendVerificationFormValues,
@@ -25,6 +25,7 @@ export function VerifyEmailView() {
   const token = searchParams.get('token')?.trim() ?? ''
   const { verifyEmail, resendVerification, resendVerificationMutation } =
     useAuth({ enabled: false })
+  const { emailDeliveryConfigured, capabilitiesLoaded } = useAuthCapabilities()
 
   // Ref guard prevents React Strict Mode / re-renders from firing duplicate POST requests
   const attemptedRef = React.useRef<string | null>(null)
@@ -187,31 +188,45 @@ export function VerifyEmailView() {
 
         {resendError ? <InlineErrorBanner message={resendError} /> : null}
 
-        <form onSubmit={handleSubmit(onResend)} noValidate className="flex flex-col gap-4">
-          <Input
-            label="Email address"
-            type="email"
-            autoComplete="email"
-            placeholder="you@company.com"
-            leftIcon={<Mail />}
-            required
-            error={errors.email?.message}
-            {...register('email')}
-          />
-
-          <Button
-            type="submit"
-            variant="primary"
-            size="lg"
-            className="w-full"
-            isLoading={resendVerificationMutation.isPending}
-            disabled={cooldown > 0}
+        {capabilitiesLoaded && !emailDeliveryConfigured ? (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-xl border border-warning/30 bg-warning-soft px-4 py-3 text-xs leading-relaxed text-warning-foreground"
           >
-            {cooldown > 0
-              ? `Resend link in ${cooldown}s`
-              : 'Send new verification link'}
-          </Button>
-        </form>
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+            <span>
+              Email delivery is currently unavailable on this server, so new
+              verification links cannot be emailed right now. Please sign in to
+              your account or try again once an email provider is configured.
+            </span>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit(onResend)} noValidate className="flex flex-col gap-4">
+            <Input
+              label="Email address"
+              type="email"
+              autoComplete="email"
+              placeholder="you@company.com"
+              leftIcon={<Mail />}
+              required
+              error={errors.email?.message}
+              {...register('email')}
+            />
+
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              className="w-full"
+              isLoading={resendVerificationMutation.isPending}
+              disabled={cooldown > 0 || !emailDeliveryConfigured}
+            >
+              {cooldown > 0
+                ? `Resend link in ${cooldown}s`
+                : 'Send new verification link'}
+            </Button>
+          </form>
+        )}
       </div>
     </AuthShell>
   )

@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { InlineErrorBanner } from '@/components/ui/error-state'
 import { extractApiError } from '@/lib/api/error'
-import { useAuth } from '../hooks/use-auth'
+import { useAuth, useAuthCapabilities } from '../hooks/use-auth'
 import {
   forgotPasswordSchema,
   type ForgotPasswordFormValues,
@@ -18,6 +18,7 @@ import { AuthShell } from './auth-shell'
 
 export function ForgotPasswordView() {
   const { forgotPassword, forgotPasswordMutation } = useAuth({ enabled: false })
+  const { emailDeliveryConfigured, capabilitiesLoaded } = useAuthCapabilities()
   const [formError, setFormError] = React.useState<string | null>(null)
   const [submittedEmail, setSubmittedEmail] = React.useState<string | null>(null)
 
@@ -57,7 +58,21 @@ export function ForgotPasswordView() {
         </Link>
       }
     >
-      {submittedEmail ? (
+      {capabilitiesLoaded && !emailDeliveryConfigured ? (
+        <div className="flex flex-col items-center gap-4 text-center">
+          <span className="inline-flex size-14 items-center justify-center rounded-2xl border border-warning/30 bg-warning-soft text-warning">
+            <MailCheck className="size-7" aria-hidden="true" />
+          </span>
+          <p className="text-sm leading-relaxed text-ink-secondary">
+            Password reset emails are currently unavailable because email
+            delivery is not configured on this server. Your existing password
+            has not been changed.
+          </p>
+          <Button variant="secondary" className="w-full" asChild>
+            <Link href="/auth/sign-in">Return to sign in</Link>
+          </Button>
+        </div>
+      ) : submittedEmail ? (
         <div className="flex flex-col items-center gap-4 text-center">
           <span className="inline-flex size-14 items-center justify-center rounded-2xl border border-info/25 bg-info-soft text-info">
             <MailCheck className="size-7" aria-hidden="true" />
