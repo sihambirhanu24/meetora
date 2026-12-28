@@ -1193,6 +1193,16 @@ describe("AuthService & Auth Security", () => {
       expect(okRes.redirect).toHaveBeenCalledWith(
         "https://app.meetora.example/dashboard?google_login=success",
       );
+
+      // Capabilities endpoint reflects real email delivery state
+      mockEmailService.isConfigured.mockReturnValue(false);
+      expect(controller.getCapabilities()).toEqual({
+        emailDeliveryConfigured: false,
+      });
+      mockEmailService.isConfigured.mockReturnValue(true);
+      expect(controller.getCapabilities()).toEqual({
+        emailDeliveryConfigured: true,
+      });
     });
   });
 });

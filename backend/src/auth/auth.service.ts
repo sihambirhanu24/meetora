@@ -49,6 +49,16 @@ export class AuthService {
     @Optional() private notificationsService?: NotificationsService,
   ) {}
 
+  getCapabilities() {
+    const emailDeliveryConfigured =
+      typeof this.emailService.isConfigured === "function"
+        ? this.emailService.isConfigured()
+        : true;
+    return {
+      emailDeliveryConfigured,
+    };
+  }
+
   private isAllowedStatus(status: AccountStatus): boolean {
     // D5 soft email verification gating: allow ACTIVE and UNVERIFIED to authenticate.
     // SUSPENDED and DISABLED are strictly blocked.

@@ -129,6 +129,23 @@ export const useAuth = (options: UseAuthOptions = {}) => {
   }
 }
 
+export const AUTH_CAPABILITIES_QUERY_KEY = ['auth', 'capabilities'] as const
+
+export const useAuthCapabilities = () => {
+  const { data, isLoading } = useQuery({
+    queryKey: AUTH_CAPABILITIES_QUERY_KEY,
+    queryFn: authApi.getCapabilities,
+    staleTime: 5 * 60 * 1000,
+    retry: 1,
+  })
+
+  return {
+    emailDeliveryConfigured: data?.emailDeliveryConfigured ?? false,
+    capabilitiesLoaded: Boolean(data),
+    isLoading,
+  }
+}
+
 export const useChangePassword = () => {
   return useMutation({
     mutationFn: authApi.changePassword,

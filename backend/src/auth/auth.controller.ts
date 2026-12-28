@@ -93,6 +93,12 @@ export class AuthController {
     return { csrfToken };
   }
 
+  @Get("capabilities")
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  getCapabilities() {
+    return this.authService.getCapabilities();
+  }
+
   // ==================== GOOGLE OAUTH & EXPLICIT LINKING (D8) ====================
 
   @Get("google")

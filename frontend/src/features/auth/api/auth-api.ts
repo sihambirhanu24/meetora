@@ -19,6 +19,11 @@ export const authApi = {
     return response.data
   },
 
+  getCapabilities: async (): Promise<{ emailDeliveryConfigured: boolean }> => {
+    const response = await apiClient.get('/auth/capabilities')
+    return response.data
+  },
+
   register: async (data: RegisterRequest): Promise<AuthResponse> => {
     const response = await apiClient.post('/auth/register', data)
     return response.data

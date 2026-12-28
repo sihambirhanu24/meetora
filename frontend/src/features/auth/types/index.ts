@@ -61,6 +61,10 @@ export interface AuthResponse {
   emailProviderConfigured?: boolean
 }
 
+export interface AuthCapabilities {
+  emailDeliveryConfigured: boolean
+}
+
 export interface MessageResponse {
   message: string
 }
