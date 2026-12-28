@@ -875,19 +875,70 @@ describe("AuthService & Auth Security", () => {
       expect(res.user.googleLinked).toBe(true);
     });
 
-    it("should NEVER auto-link or clear password when email already exists", async () => {
+    it("should link verified Google account to existing unlinked email account, verify it, and preserve passwordHash", async () => {
       mockPrismaService.user.findUnique
         .mockResolvedValueOnce(null) // not linked by googleId
         .mockResolvedValueOnce({
           id: "existing-1",
           email: "user@gmail.com",
           passwordHash: "existing-bcrypt-hash",
+          googleId: null,
           emailVerified: false,
           accountStatus: AccountStatus.UNVERIFIED,
         });
+      mockPrismaService.user.update.mockImplementationOnce(({ data }: any) =>
+        Promise.resolve({
+          id: "existing-1",
+          email: "user@gmail.com",
+          passwordHash: "existing-bcrypt-hash",
+          ...data,
+        }),
+      );
 
+      const res = await service.googleLogin(googleProfile, "Chrome", "1.1.1.1");
+
+      const updateData = mockPrismaService.user.update.mock.calls[0][0].data;
+      expect(updateData.googleId).toBe("google-sub-123");
+      expect(updateData.googleEmail).toBe("user@gmail.com");
+      expect(updateData.emailVerified).toBe(true);
+      expect(updateData.accountStatus).toBe(AccountStatus.ACTIVE);
+      expect(updateData.emailVerificationToken).toBeNull();
+      expect(updateData.emailVerificationExpiresAt).toBeNull();
+      expect(updateData).not.toHaveProperty("passwordHash");
+      expect(res.user.emailVerified).toBe(true);
+      expect(res.user.hasPassword).toBe(true);
+      expect(res.user.googleLinked).toBe(true);
+      expect(res.accessToken).toBeDefined();
+    });
+
+    it("should refuse to overwrite a different linked Google account or bypass SUSPENDED status on email match", async () => {
+      // Different googleId already linked
+      mockPrismaService.user.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: "existing-linked",
+          email: "user@gmail.com",
+          googleId: "other-google-sub",
+          emailVerified: true,
+          accountStatus: AccountStatus.ACTIVE,
+        });
       await expect(service.googleLogin(googleProfile)).rejects.toThrow(
-        new ConflictException("account_exists_link_required"),
+        new ConflictException("google_already_linked"),
+      );
+      expect(mockPrismaService.user.update).not.toHaveBeenCalled();
+
+      // Suspended account matching email
+      mockPrismaService.user.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: "existing-suspended",
+          email: "user@gmail.com",
+          googleId: null,
+          emailVerified: true,
+          accountStatus: AccountStatus.SUSPENDED,
+        });
+      await expect(service.googleLogin(googleProfile)).rejects.toThrow(
+        new UnauthorizedException("account_inactive"),
       );
       expect(mockPrismaService.user.update).not.toHaveBeenCalled();
     });

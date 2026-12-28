@@ -117,31 +117,74 @@ export class AuthService {
         });
       }
     } else {
-      // 2. Check if an account already exists with this email (D8: NEVER auto-link!)
+      // 2. Check if an account already exists with this email.
+      // Because GoogleStrategy enforces a trusted, verified, matching Google email,
+      // safely link an unlinked existing account without overwriting its password
+      // or bypassing SUSPENDED/DISABLED status.
       const existingByEmail = await this.prisma.user.findUnique({
         where: { email: normalizedEmail },
       });
 
       if (existingByEmail) {
-        // NEVER silently attach googleId, log in, or clear/replace an existing password.
-        throw new ConflictException("account_exists_link_required");
-      }
+        if (!this.isAllowedStatus(existingByEmail.accountStatus)) {
+          throw new UnauthorizedException("account_inactive");
+        }
 
-      // 3. Genuinely new Google user -> register with verified Google email and null passwordHash
-      user = await this.prisma.user.create({
-        data: {
-          email: normalizedEmail,
-          firstName: googleUser.firstName || "Google",
-          lastName: googleUser.lastName || "User",
-          profileImage: googleUser.profileImage,
-          passwordHash: null,
-          googleId: googleUser.providerId,
-          googleEmail: normalizedEmail,
-          googleLinkedAt: new Date(),
-          emailVerified: true,
-          accountStatus: AccountStatus.ACTIVE,
-        },
-      });
+        if (
+          existingByEmail.googleId &&
+          existingByEmail.googleId !== googleUser.providerId
+        ) {
+          throw new ConflictException("google_already_linked");
+        }
+
+        const shouldVerifyEmail = !existingByEmail.emailVerified;
+        const nextStatus =
+          shouldVerifyEmail &&
+          existingByEmail.accountStatus === AccountStatus.UNVERIFIED
+            ? AccountStatus.ACTIVE
+            : existingByEmail.accountStatus;
+
+        user = await this.prisma.user.update({
+          where: { id: existingByEmail.id },
+          data: {
+            googleId: googleUser.providerId,
+            googleEmail: normalizedEmail,
+            googleLinkedAt: new Date(),
+            ...(shouldVerifyEmail
+              ? {
+                  emailVerified: true,
+                  accountStatus: nextStatus,
+                  emailVerificationToken: null,
+                  emailVerificationExpiresAt: null,
+                }
+              : {}),
+          },
+        });
+
+        await this.notificationsService
+          ?.createSecurityAlert(
+            user.id,
+            "Google Account Connected",
+            "Your verified Google account was linked to your existing Meetora account.",
+          )
+          .catch(() => undefined);
+      } else {
+        // 3. Genuinely new Google user -> register with verified Google email and null passwordHash
+        user = await this.prisma.user.create({
+          data: {
+            email: normalizedEmail,
+            firstName: googleUser.firstName || "Google",
+            lastName: googleUser.lastName || "User",
+            profileImage: googleUser.profileImage,
+            passwordHash: null,
+            googleId: googleUser.providerId,
+            googleEmail: normalizedEmail,
+            googleLinkedAt: new Date(),
+            emailVerified: true,
+            accountStatus: AccountStatus.ACTIVE,
+          },
+        });
+      }
     }
 
     const { refreshToken, sessionId } = await this.generateRefreshToken(
