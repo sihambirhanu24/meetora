@@ -207,6 +207,10 @@ export class AuthService {
       throw new UnauthorizedException("account_inactive");
     }
 
+    if (user.googleId && user.googleId !== googleUser.providerId) {
+      throw new ConflictException("google_already_linked");
+    }
+
     const existingGoogleOwner = await this.prisma.user.findUnique({
       where: { googleId: googleUser.providerId },
     });
@@ -214,12 +218,30 @@ export class AuthService {
       throw new ConflictException("google_already_linked");
     }
 
+    const normalizedGoogleEmail = googleUser.email.toLowerCase().trim();
+    const emailsMatch =
+      normalizedGoogleEmail === user.email.toLowerCase().trim();
+    const shouldVerifyEmail =
+      !user.emailVerified && googleUser.emailVerified === true && emailsMatch;
+    const nextStatus =
+      shouldVerifyEmail && user.accountStatus === AccountStatus.UNVERIFIED
+        ? AccountStatus.ACTIVE
+        : user.accountStatus;
+
     const updated = await this.prisma.user.update({
       where: { id: user.id },
       data: {
         googleId: googleUser.providerId,
-        googleEmail: googleUser.email.toLowerCase().trim(),
+        googleEmail: normalizedGoogleEmail,
         googleLinkedAt: new Date(),
+        ...(shouldVerifyEmail
+          ? {
+              emailVerified: true,
+              accountStatus: nextStatus,
+              emailVerificationToken: null,
+              emailVerificationExpiresAt: null,
+            }
+          : {}),
       },
     });
 

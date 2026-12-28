@@ -413,7 +413,10 @@ export function SecuritySettingsPanel({ user }: SecuritySettingsPanelProps) {
                 {!isGoogleLinked ? (
                   <p className="text-warning-foreground/90">
                     New accounts created via Google Sign-In are verified
-                    automatically through Google.
+                    automatically through Google. You can also connect a Google
+                    account with the same verified email in{' '}
+                    <span className="font-medium">Google Account</span> below to
+                    verify this account without replacing your password.
                   </p>
                 ) : null}
               </div>

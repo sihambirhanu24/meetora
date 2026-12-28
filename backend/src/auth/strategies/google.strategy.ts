@@ -38,10 +38,20 @@ export class GoogleStrategy extends PassportStrategy(Strategy, "google") {
       );
     }
 
-    // Require verified email from Google (D8)
+    const normalizedEmail = rawEmail.toLowerCase().trim();
+    const rawJsonEmail = profile?._json?.email;
+    if (
+      typeof rawJsonEmail === "string" &&
+      rawJsonEmail.toLowerCase().trim() !== normalizedEmail
+    ) {
+      throw new UnauthorizedException("google_email_mismatch");
+    }
+
+    // Require verified email from Google (D8) and reject contradictory signals
     const isVerified =
-      primaryEmail?.verified === true ||
-      profile?._json?.email_verified === true;
+      primaryEmail?.verified !== false &&
+      (primaryEmail?.verified === true ||
+        profile?._json?.email_verified === true);
     if (!isVerified) {
       throw new UnauthorizedException("google_email_unverified");
     }
@@ -53,7 +63,7 @@ export class GoogleStrategy extends PassportStrategy(Strategy, "google") {
     const name = profile.name ?? {};
 
     return {
-      email: rawEmail.toLowerCase().trim(),
+      email: normalizedEmail,
       emailVerified: true,
       firstName: (name.givenName ?? "").trim() || "Google",
       lastName: (name.familyName ?? "").trim() || "User",

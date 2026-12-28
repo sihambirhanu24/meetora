@@ -15,6 +15,7 @@ import { AccountStatus } from "@prisma/client";
 import * as bcrypt from "bcrypt";
 import { AuthService } from "./auth.service";
 import { AuthController } from "./auth.controller";
+import { GoogleStrategy } from "./strategies/google.strategy";
 import { PrismaService } from "../prisma/prisma.service";
 import { EmailService } from "../email/email.service";
 import { VerifiedEmailGuard } from "./guards/verified-email.guard";
@@ -943,6 +944,201 @@ describe("AuthService & Auth Security", () => {
       expect(updateData.googleId).toBe("google-sub-123");
       expect(updateData).not.toHaveProperty("passwordHash");
       expect(updateData).not.toHaveProperty("email");
+    });
+
+    it("should promote UNVERIFIED to ACTIVE when linking Google with the exact same verified email", async () => {
+      mockJwtService.verify.mockReturnValue({
+        sub: "u-unverified",
+        purpose: "google_link",
+      });
+      mockPrismaService.user.findUnique
+        .mockResolvedValueOnce({
+          id: "u-unverified",
+          email: "user@gmail.com",
+          passwordHash: "keep-this-hash",
+          emailVerified: false,
+          accountStatus: AccountStatus.UNVERIFIED,
+          googleId: null,
+        })
+        .mockResolvedValueOnce(null); // googleId unused
+      mockPrismaService.user.update.mockImplementation(({ data }: any) =>
+        Promise.resolve({
+          id: "u-unverified",
+          email: "user@gmail.com",
+          passwordHash: "keep-this-hash",
+          ...data,
+        }),
+      );
+
+      const res = await service.completeGoogleLink("intent-jwt", googleProfile);
+
+      const updateData = mockPrismaService.user.update.mock.calls[0][0].data;
+      expect(updateData.googleId).toBe("google-sub-123");
+      expect(updateData.googleEmail).toBe("user@gmail.com");
+      expect(updateData.emailVerified).toBe(true);
+      expect(updateData.accountStatus).toBe(AccountStatus.ACTIVE);
+      expect(updateData.emailVerificationToken).toBeNull();
+      expect(updateData.emailVerificationExpiresAt).toBeNull();
+      expect(updateData).not.toHaveProperty("passwordHash");
+      expect(res.emailVerified).toBe(true);
+      expect(res.hasPassword).toBe(true);
+    });
+
+    it("should NOT verify an UNVERIFIED account when linking a different Google email", async () => {
+      mockJwtService.verify.mockReturnValue({
+        sub: "u-diff",
+        purpose: "google_link",
+      });
+      mockPrismaService.user.findUnique
+        .mockResolvedValueOnce({
+          id: "u-diff",
+          email: "different@company.com",
+          passwordHash: "keep-this-hash",
+          emailVerified: false,
+          accountStatus: AccountStatus.UNVERIFIED,
+          googleId: null,
+        })
+        .mockResolvedValueOnce(null); // googleId unused
+      mockPrismaService.user.update.mockImplementation(({ data }: any) =>
+        Promise.resolve({
+          id: "u-diff",
+          email: "different@company.com",
+          passwordHash: "keep-this-hash",
+          emailVerified: false,
+          accountStatus: AccountStatus.UNVERIFIED,
+          ...data,
+        }),
+      );
+
+      const res = await service.completeGoogleLink("intent-jwt", googleProfile);
+
+      const updateData = mockPrismaService.user.update.mock.calls[0][0].data;
+      expect(updateData.googleId).toBe("google-sub-123");
+      expect(updateData.googleEmail).toBe("user@gmail.com");
+      expect(updateData).not.toHaveProperty("emailVerified");
+      expect(updateData).not.toHaveProperty("accountStatus");
+      expect(updateData).not.toHaveProperty("passwordHash");
+      expect(res.emailVerified).toBe(false);
+    });
+
+    it("should reject completeGoogleLink when Google email is unverified", async () => {
+      await expect(
+        service.completeGoogleLink("intent-jwt", {
+          ...googleProfile,
+          emailVerified: false,
+        }),
+      ).rejects.toThrow(new UnauthorizedException("google_email_unverified"));
+      expect(mockPrismaService.user.update).not.toHaveBeenCalled();
+    });
+
+    it("should reject completeGoogleLink when googleId is already linked to another user", async () => {
+      mockJwtService.verify.mockReturnValue({
+        sub: "u1",
+        purpose: "google_link",
+      });
+      mockPrismaService.user.findUnique
+        .mockResolvedValueOnce({
+          id: "u1",
+          email: "user@gmail.com",
+          passwordHash: "hash",
+          emailVerified: false,
+          accountStatus: AccountStatus.UNVERIFIED,
+          googleId: null,
+        })
+        .mockResolvedValueOnce({
+          id: "other-user",
+          googleId: "google-sub-123",
+        });
+
+      await expect(
+        service.completeGoogleLink("intent-jwt", googleProfile),
+      ).rejects.toThrow(new ConflictException("google_already_linked"));
+      expect(mockPrismaService.user.update).not.toHaveBeenCalled();
+    });
+
+    it("should reject completeGoogleLink when account already has a different Google account linked", async () => {
+      mockJwtService.verify.mockReturnValue({
+        sub: "u1",
+        purpose: "google_link",
+      });
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "u1",
+        email: "user@gmail.com",
+        passwordHash: "hash",
+        emailVerified: true,
+        accountStatus: AccountStatus.ACTIVE,
+        googleId: "already-linked-sub",
+      });
+
+      await expect(
+        service.completeGoogleLink("intent-jwt", googleProfile),
+      ).rejects.toThrow(new ConflictException("google_already_linked"));
+      expect(mockPrismaService.user.update).not.toHaveBeenCalled();
+    });
+
+    it("GoogleStrategy.validate should enforce trusted verified email signals", async () => {
+      const strategyConfig = {
+        getOrThrow: jest.fn((key: string) => {
+          const map: Record<string, string> = {
+            GOOGLE_CLIENT_ID: "test-client-id",
+            GOOGLE_CLIENT_SECRET: "test-client-secret",
+            GOOGLE_CALLBACK_URL: "http://localhost:3001/api/auth/google/callback",
+          };
+          return map[key];
+        }),
+      } as unknown as ConfigService;
+
+      const strategy = new GoogleStrategy(strategyConfig);
+
+      // Valid verified Google profile -> normalized email
+      await expect(
+        strategy.validate("at", "rt", {
+          id: "google-sub-999",
+          emails: [{ value: "  Ada@Gmail.COM ", verified: true }],
+          _json: { email: "ada@gmail.com", email_verified: true },
+          name: { givenName: "Ada", familyName: "Lovelace" },
+          photos: [{ value: "https://example.com/a.png" }],
+        }),
+      ).resolves.toMatchObject({
+        email: "ada@gmail.com",
+        emailVerified: true,
+        provider: "google",
+        providerId: "google-sub-999",
+      });
+
+      // Contradictory primaryEmail.verified=false must reject even if _json claims true
+      await expect(
+        strategy.validate("at", "rt", {
+          id: "google-sub-999",
+          emails: [{ value: "ada@gmail.com", verified: false }],
+          _json: { email: "ada@gmail.com", email_verified: true },
+        }),
+      ).rejects.toThrow(new UnauthorizedException("google_email_unverified"));
+
+      // Mismatched _json.email must reject
+      await expect(
+        strategy.validate("at", "rt", {
+          id: "google-sub-999",
+          emails: [{ value: "ada@gmail.com", verified: true }],
+          _json: { email: "attacker@gmail.com", email_verified: true },
+        }),
+      ).rejects.toThrow(new UnauthorizedException("google_email_mismatch"));
+
+      // Missing provider id must reject
+      await expect(
+        strategy.validate("at", "rt", {
+          emails: [{ value: "ada@gmail.com", verified: true }],
+          _json: { email: "ada@gmail.com", email_verified: true },
+        }),
+      ).rejects.toThrow(new UnauthorizedException("google_missing_provider_id"));
+
+      // Missing email must reject
+      await expect(
+        strategy.validate("at", "rt", {
+          id: "google-sub-999",
+          emails: [],
+        }),
+      ).rejects.toThrow(UnauthorizedException);
     });
 
     it("should refuse unlink if account has no password set (anti-lockout)", async () => {
