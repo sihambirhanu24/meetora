@@ -17,13 +17,14 @@ import { EmailService } from "../email/email.service";
 import { NotificationsService } from "../notifications/notifications.service";
 import { AccountStatus } from "@prisma/client";
 import * as bcrypt from "bcrypt";
+import * as crypto from "crypto";
 import { RegisterDto } from "./dto/register.dto";
 import { LoginDto } from "./dto/login.dto";
 import { ForgotPasswordDto } from "./dto/forgot-password.dto";
 import { ResetPasswordDto } from "./dto/reset-password.dto";
 import { ChangePasswordDto } from "./dto/change-password.dto";
 import { GoogleProfilePayload } from "./strategies/google.strategy";
-import { generateOpaqueToken, hashToken } from "./utils/token.util";
+import { generateOpaqueToken, hashToken, safeEqual } from "./utils/token.util";
 
 const BCRYPT_ROUNDS = 12;
 // Pre-computed dummy bcrypt hash (cost 12) for constant-time unknown-user logins
@@ -35,6 +36,9 @@ const EMAIL_LOCKOUT_THRESHOLD = 10;
 const IP_LOCKOUT_THRESHOLD = 20;
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const EMAIL_VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
+const EMAIL_OTP_TTL_MS = 10 * 60 * 1000;
+const EMAIL_OTP_MAX_ATTEMPTS = 5;
+const EMAIL_OTP_RECORD_RE = /^otp:(\d+):([a-f0-9]{64})$/;
 const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
 
 @Injectable()
@@ -91,6 +95,26 @@ export class AuthService {
     if (user) {
       if (!this.isAllowedStatus(user.accountStatus)) {
         throw new UnauthorizedException("account_inactive");
+      }
+
+      // If this account was linked before matching-email auto-verification existed,
+      // promote it safely when Google confirms the exact same verified email.
+      const emailsMatch =
+        normalizedEmail === user.email.toLowerCase().trim();
+      if (!user.emailVerified && googleUser.emailVerified && emailsMatch) {
+        const nextStatus =
+          user.accountStatus === AccountStatus.UNVERIFIED
+            ? AccountStatus.ACTIVE
+            : user.accountStatus;
+        user = await this.prisma.user.update({
+          where: { id: user.id },
+          data: {
+            emailVerified: true,
+            accountStatus: nextStatus,
+            emailVerificationToken: null,
+            emailVerificationExpiresAt: null,
+          },
+        });
       }
     } else {
       // 2. Check if an account already exists with this email (D8: NEVER auto-link!)
@@ -207,6 +231,10 @@ export class AuthService {
       throw new UnauthorizedException("account_inactive");
     }
 
+    if (user.googleId && user.googleId !== googleUser.providerId) {
+      throw new ConflictException("google_already_linked");
+    }
+
     const existingGoogleOwner = await this.prisma.user.findUnique({
       where: { googleId: googleUser.providerId },
     });
@@ -214,12 +242,30 @@ export class AuthService {
       throw new ConflictException("google_already_linked");
     }
 
+    const normalizedGoogleEmail = googleUser.email.toLowerCase().trim();
+    const emailsMatch =
+      normalizedGoogleEmail === user.email.toLowerCase().trim();
+    const shouldVerifyEmail =
+      !user.emailVerified && googleUser.emailVerified === true && emailsMatch;
+    const nextStatus =
+      shouldVerifyEmail && user.accountStatus === AccountStatus.UNVERIFIED
+        ? AccountStatus.ACTIVE
+        : user.accountStatus;
+
     const updated = await this.prisma.user.update({
       where: { id: user.id },
       data: {
         googleId: googleUser.providerId,
-        googleEmail: googleUser.email.toLowerCase().trim(),
+        googleEmail: normalizedGoogleEmail,
         googleLinkedAt: new Date(),
+        ...(shouldVerifyEmail
+          ? {
+              emailVerified: true,
+              accountStatus: nextStatus,
+              emailVerificationToken: null,
+              emailVerificationExpiresAt: null,
+            }
+          : {}),
       },
     });
 
@@ -389,6 +435,169 @@ export class AuthService {
 
     return {
       message: "Email verified successfully",
+    };
+  }
+
+  private hashEmailOtp(userId: string, code: string): string {
+    return hashToken(`meetora:email-otp:v1:${userId}:${code}`);
+  }
+
+  private parseStoredEmailOtp(
+    value: string | null | undefined,
+  ): { attempts: number; hash: string } | null {
+    if (!value || typeof value !== "string") return null;
+    const match = EMAIL_OTP_RECORD_RE.exec(value);
+    if (!match) return null;
+    const attempts = Number(match[1]);
+    if (!Number.isInteger(attempts) || attempts < 0) return null;
+    return { attempts, hash: match[2] };
+  }
+
+  async sendEmailVerificationCode(userId: string) {
+    if (
+      typeof this.emailService.isConfigured === "function" &&
+      !this.emailService.isConfigured()
+    ) {
+      throw new ServiceUnavailableException(
+        "Email delivery is not configured on this server. Configure SMTP (EMAIL_PROVIDER=smtp) to send verification codes.",
+      );
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+    });
+
+    if (!user || !this.isAllowedStatus(user.accountStatus)) {
+      throw new UnauthorizedException("Invalid user session");
+    }
+
+    if (user.emailVerified) {
+      return {
+        message: "Email is already verified.",
+        alreadyVerified: true,
+      };
+    }
+
+    const code = crypto.randomInt(0, 1_000_000).toString().padStart(6, "0");
+    const otpRecord = `otp:0:${this.hashEmailOtp(user.id, code)}`;
+    const expiresAt = new Date(Date.now() + EMAIL_OTP_TTL_MS);
+
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: {
+        emailVerificationToken: otpRecord,
+        emailVerificationExpiresAt: expiresAt,
+      },
+    });
+
+    try {
+      await this.emailService.sendVerificationCodeEmail(user.email, code);
+    } catch (error) {
+      await this.prisma.user
+        .update({
+          where: { id: user.id },
+          data: {
+            emailVerificationToken: null,
+            emailVerificationExpiresAt: null,
+          },
+        })
+        .catch(() => undefined);
+
+      this.logger.warn(
+        `Verification code email delivery failed (userId=${user.id}): ${
+          error instanceof Error ? error.name : "UnknownError"
+        }`,
+      );
+      throw new ServiceUnavailableException(
+        "Could not send verification code right now. Please try again.",
+      );
+    }
+
+    return {
+      message: "Verification code sent to your email.",
+      expiresInMinutes: Math.round(EMAIL_OTP_TTL_MS / 60000),
+      alreadyVerified: false,
+    };
+  }
+
+  async verifyEmailCode(userId: string, rawCode: string) {
+    const code = typeof rawCode === "string" ? rawCode.trim() : "";
+    if (!/^\d{6}$/.test(code)) {
+      throw new BadRequestException("Verification code must be 6 digits");
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+    });
+
+    if (!user || !this.isAllowedStatus(user.accountStatus)) {
+      throw new UnauthorizedException("Invalid user session");
+    }
+
+    if (user.emailVerified) {
+      return {
+        message: "Email is already verified.",
+        user: this.sanitizeUser(user),
+      };
+    }
+
+    const parsed = this.parseStoredEmailOtp(user.emailVerificationToken);
+    if (
+      !parsed ||
+      !user.emailVerificationExpiresAt ||
+      user.emailVerificationExpiresAt < new Date()
+    ) {
+      throw new BadRequestException(
+        "No active verification code found or the code has expired. Please request a new code.",
+      );
+    }
+
+    const candidateHash = this.hashEmailOtp(user.id, code);
+    if (!safeEqual(candidateHash, parsed.hash)) {
+      const nextAttempts = parsed.attempts + 1;
+      if (nextAttempts >= EMAIL_OTP_MAX_ATTEMPTS) {
+        await this.prisma.user.update({
+          where: { id: user.id },
+          data: {
+            emailVerificationToken: null,
+            emailVerificationExpiresAt: null,
+          },
+        });
+        throw new BadRequestException(
+          "Too many incorrect attempts. Please request a new verification code.",
+        );
+      }
+
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          emailVerificationToken: `otp:${nextAttempts}:${parsed.hash}`,
+        },
+      });
+      const remaining = EMAIL_OTP_MAX_ATTEMPTS - nextAttempts;
+      throw new BadRequestException(
+        `Invalid verification code. ${remaining} attempt(s) remaining.`,
+      );
+    }
+
+    const nextStatus =
+      user.accountStatus === AccountStatus.UNVERIFIED
+        ? AccountStatus.ACTIVE
+        : user.accountStatus;
+
+    const updated = await this.prisma.user.update({
+      where: { id: user.id },
+      data: {
+        emailVerified: true,
+        accountStatus: nextStatus,
+        emailVerificationToken: null,
+        emailVerificationExpiresAt: null,
+      },
+    });
+
+    return {
+      message: "Email verified successfully",
+      user: this.sanitizeUser(updated),
     };
   }
 

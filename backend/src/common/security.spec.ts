@@ -590,20 +590,31 @@ describe("Backend Security Hardening", () => {
       );
     });
 
-    it("allows opt-in COOKIE_SAME_SITE=none only in production with Secure=true", () => {
+    it("allows opt-in COOKIE_SAME_SITE=none only in production with Secure=true, while keeping oauth_state SameSite=Lax", () => {
       const prev = process.env.COOKIE_SAME_SITE;
       try {
         process.env.COOKIE_SAME_SITE = "none";
-        const { accessTokenCookieOptions, oauthStateCookieOptions } = require("../auth/utils/cookie.util");
+        const {
+          accessTokenCookieOptions,
+          oauthStateCookieOptions,
+          oauthLinkIntentCookieOptions,
+        } = require("../auth/utils/cookie.util");
         expect(accessTokenCookieOptions("production")).toMatchObject({
           httpOnly: true,
           secure: true,
           sameSite: "none",
         });
-        expect(oauthStateCookieOptions("production")).toMatchObject({
+        expect(oauthLinkIntentCookieOptions("production")).toMatchObject({
           httpOnly: true,
           secure: true,
           sameSite: "none",
+        });
+        // OAuth state MUST stay SameSite=Lax (top-level GET redirect) so browsers
+        // never drop it as a third-party cookie during the Google redirect chain.
+        expect(oauthStateCookieOptions("production")).toMatchObject({
+          httpOnly: true,
+          secure: true,
+          sameSite: "lax",
         });
         expect(accessTokenCookieOptions("development")).toMatchObject({
           httpOnly: true,

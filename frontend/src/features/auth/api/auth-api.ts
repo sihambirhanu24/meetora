@@ -54,6 +54,22 @@ export const authApi = {
     return response.data
   },
 
+  sendVerificationCode: async (): Promise<{
+    message: string
+    expiresInMinutes?: number
+    alreadyVerified?: boolean
+  }> => {
+    const response = await apiClient.post('/auth/verify-email/send-code')
+    return response.data
+  },
+
+  verifyEmailCode: async (
+    code: string
+  ): Promise<MessageResponse & { user: User }> => {
+    const response = await apiClient.post('/auth/verify-email/code', { code })
+    return response.data
+  },
+
   resendVerification: async (
     data: ResendVerificationRequest
   ): Promise<MessageResponse> => {

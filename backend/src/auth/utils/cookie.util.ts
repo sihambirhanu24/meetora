@@ -80,9 +80,43 @@ export function clearRefreshTokenCookieOptions(
   };
 }
 
+/**
+ * OAuth CSRF state cookie options.
+ * ALWAYS uses SameSite=Lax (never SameSite=None) because both initiation
+ * (GET /api/auth/google) and callback (GET /api/auth/google/callback) are
+ * top-level safe GET navigations. SameSite=Lax is sent on cross-site OAuth
+ * redirects by all browsers while avoiding third-party cookie blocking.
+ */
 export function oauthStateCookieOptions(
   nodeEnv?: string,
   maxAge = OAUTH_FLOW_MAX_AGE_MS,
+): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: isProd(nodeEnv),
+    sameSite: "lax",
+    path: OAUTH_COOKIE_PATH,
+    maxAge,
+  };
+}
+
+export function clearOAuthStateCookieOptions(nodeEnv?: string): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: isProd(nodeEnv),
+    sameSite: "lax",
+    path: OAUTH_COOKIE_PATH,
+  };
+}
+
+/**
+ * OAuth account-linking intent cookie options.
+ * Follows resolveSameSite() because POST /api/auth/google/link/prepare is
+ * called via credentialed XHR/fetch from the frontend origin.
+ */
+export function oauthLinkIntentCookieOptions(
+  nodeEnv?: string,
+  maxAge = OAUTH_LINK_MAX_AGE_MS,
 ): CookieOptions {
   const sameSite = resolveSameSite(nodeEnv);
   return {
@@ -94,7 +128,9 @@ export function oauthStateCookieOptions(
   };
 }
 
-export function clearOAuthCookieOptions(nodeEnv?: string): CookieOptions {
+export function clearOAuthLinkIntentCookieOptions(
+  nodeEnv?: string,
+): CookieOptions {
   const sameSite = resolveSameSite(nodeEnv);
   return {
     httpOnly: true,
@@ -102,6 +138,10 @@ export function clearOAuthCookieOptions(nodeEnv?: string): CookieOptions {
     sameSite,
     path: OAUTH_COOKIE_PATH,
   };
+}
+
+export function clearOAuthCookieOptions(nodeEnv?: string): CookieOptions {
+  return clearOAuthStateCookieOptions(nodeEnv);
 }
 
 /**

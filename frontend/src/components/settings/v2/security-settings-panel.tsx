@@ -115,8 +115,12 @@ export function SecuritySettingsPanel({ user }: SecuritySettingsPanelProps) {
   const isGoogleLinked = Boolean(user.googleLinked)
   const { emailDeliveryConfigured, capabilitiesLoaded } = useAuthCapabilities()
 
-  // --- Email Verification ---
-  const [resendingEmail, setResendingEmail] = React.useState(false)
+  // --- Email Verification (6-digit OTP code) ---
+  const [sendingCode, setSendingCode] = React.useState(false)
+  const [codeSent, setCodeSent] = React.useState(false)
+  const [verificationCode, setVerificationCode] = React.useState('')
+  const [verifyingCode, setVerifyingCode] = React.useState(false)
+  const [codeError, setCodeError] = React.useState<string | null>(null)
   const [resendCooldown, setResendCooldown] = React.useState(0)
 
   React.useEffect(() => {
@@ -125,19 +129,60 @@ export function SecuritySettingsPanel({ user }: SecuritySettingsPanelProps) {
     return () => window.clearTimeout(timer)
   }, [resendCooldown])
 
-  const handleResendVerification = async () => {
-    if (resendingEmail || resendCooldown > 0) return
-    setResendingEmail(true)
+  const handleSendVerificationCode = async () => {
+    if (sendingCode || resendCooldown > 0) return
+    setCodeError(null)
+    setSendingCode(true)
     try {
-      await authApi.resendVerification({ email: user.email })
+      const res = await authApi.sendVerificationCode()
+      if (res.alreadyVerified) {
+        queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY })
+        toast.success('Your email is already verified.')
+        return
+      }
+      setCodeSent(true)
+      setVerificationCode('')
       setResendCooldown(60)
-      toast.success('Verification email sent. Check your inbox.')
+      toast.success(
+        `Verification code sent to ${user.email}. Check your inbox.`
+      )
     } catch (err) {
-      toast.error(
-        extractApiError(err, 'Could not resend verification email').message
+      const msg = extractApiError(
+        err,
+        'Could not send verification code'
+      ).message
+      setCodeError(msg)
+      toast.error(msg)
+    } finally {
+      setSendingCode(false)
+    }
+  }
+
+  const handleVerifyCode = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (verifyingCode) return
+    const trimmed = verificationCode.trim()
+    if (!/^\d{6}$/.test(trimmed)) {
+      setCodeError('Enter the 6-digit code sent to your email.')
+      return
+    }
+    setCodeError(null)
+    setVerifyingCode(true)
+    try {
+      const res = await authApi.verifyEmailCode(trimmed)
+      if (res.user) {
+        queryClient.setQueryData(AUTH_QUERY_KEY, res.user)
+      }
+      queryClient.invalidateQueries({ queryKey: AUTH_QUERY_KEY })
+      setCodeSent(false)
+      setVerificationCode('')
+      toast.success('Email verified! All features are now unlocked.')
+    } catch (err) {
+      setCodeError(
+        extractApiError(err, 'Invalid or expired verification code').message
       )
     } finally {
-      setResendingEmail(false)
+      setVerifyingCode(false)
     }
   }
 
@@ -385,18 +430,71 @@ export function SecuritySettingsPanel({ user }: SecuritySettingsPanelProps) {
             {!user.emailVerified && emailDeliveryConfigured ? (
               <Button
                 type="button"
-                variant="secondary"
+                variant={codeSent ? 'secondary' : 'primary'}
                 size="sm"
-                isLoading={resendingEmail}
+                isLoading={sendingCode}
                 disabled={resendCooldown > 0}
-                onClick={handleResendVerification}
+                onClick={handleSendVerificationCode}
               >
                 {resendCooldown > 0
-                  ? `Resend in ${resendCooldown}s`
-                  : 'Resend verification email'}
+                  ? `Resend code in ${resendCooldown}s`
+                  : codeSent
+                    ? 'Resend code'
+                    : 'Verify email'}
               </Button>
             ) : null}
           </div>
+          {!user.emailVerified && emailDeliveryConfigured && codeSent ? (
+            <form
+              onSubmit={handleVerifyCode}
+              noValidate
+              className="mt-4 flex flex-col gap-3 rounded-xl border border-subtle bg-surface-muted/40 p-4"
+            >
+              <p className="text-xs text-ink-secondary">
+                Enter the 6-digit verification code we sent to{' '}
+                <span className="font-medium text-ink-primary">
+                  {user.email}
+                </span>
+                . It expires in 10 minutes.
+              </p>
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  aria-label="6-digit verification code"
+                  placeholder="000000"
+                  value={verificationCode}
+                  onChange={(e) => {
+                    const digitsOnly = e.target.value
+                      .replace(/\D/g, '')
+                      .slice(0, 6)
+                    setVerificationCode(digitsOnly)
+                    if (codeError) setCodeError(null)
+                  }}
+                  className="max-w-[180px] text-center font-mono text-base tracking-[0.35em]"
+                  autoFocus
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  isLoading={verifyingCode}
+                  disabled={verificationCode.length !== 6}
+                >
+                  Confirm code
+                </Button>
+              </div>
+              {codeError ? (
+                <InlineErrorBanner message={codeError} />
+              ) : null}
+            </form>
+          ) : null}
+          {!user.emailVerified && emailDeliveryConfigured && !codeSent && codeError ? (
+            <div className="mt-3">
+              <InlineErrorBanner message={codeError} />
+            </div>
+          ) : null}
           {!user.emailVerified && capabilitiesLoaded && !emailDeliveryConfigured ? (
             <div
               role="status"
@@ -405,15 +503,18 @@ export function SecuritySettingsPanel({ user }: SecuritySettingsPanelProps) {
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
               <div className="space-y-1">
                 <p>
-                  Email delivery is currently unavailable on this server, so
-                  verification emails cannot be sent right now. Your account
-                  remains unverified and restricted actions stay protected until
-                  an email provider is configured.
+                  Email delivery is not configured on this server yet, so
+                  verification codes cannot be sent to your inbox. Configure
+                  SMTP (<code className="font-mono">EMAIL_PROVIDER=smtp</code>)
+                  to enable the <strong>Verify email</strong> code button.
                 </p>
                 {!isGoogleLinked ? (
                   <p className="text-warning-foreground/90">
                     New accounts created via Google Sign-In are verified
-                    automatically through Google.
+                    automatically through Google. You can also connect a Google
+                    account with the same verified email in{' '}
+                    <span className="font-medium">Google Account</span> below to
+                    verify this account without replacing your password.
                   </p>
                 ) : null}
               </div>
