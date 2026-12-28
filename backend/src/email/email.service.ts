@@ -174,6 +174,43 @@ export class EmailService {
     await this.sendEmail(mailOptions);
   }
 
+  async sendVerificationCodeEmail(to: string, code: string) {
+    this.assertConfigured();
+    const safeCode = escapeHtml(code);
+
+    const mailOptions: nodemailer.SendMailOptions = {
+      from: this.getFromAddress(),
+      to,
+      subject: "Your Meetora verification code",
+      text: [
+        "Verify your Meetora email address",
+        "",
+        "Enter this 6-digit verification code in Meetora Settings:",
+        "",
+        code,
+        "",
+        "This code expires in 10 minutes.",
+        "If you didn't request this code, you can safely ignore this email.",
+      ].join("\n"),
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 480px; margin: 0 auto; color: #0A1931;">
+          <h1 style="font-size: 20px; margin-bottom: 12px;">Verify your Meetora email</h1>
+          <p style="font-size: 14px; line-height: 1.5; color: #334155;">
+            Enter this 6-digit verification code in Meetora Settings to verify your email address:
+          </p>
+          <div style="margin: 24px 0; padding: 18px 24px; background: #F6FAFD; border: 1px solid #B3CFE5; border-radius: 12px; text-align: center;">
+            <span style="font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #0A1931;">${safeCode}</span>
+          </div>
+          <p style="font-size: 13px; color: #64748B;">
+            This code expires in 10 minutes. If you didn't request this code, you can safely ignore this email.
+          </p>
+        </div>
+      `,
+    };
+
+    await this.sendEmail(mailOptions);
+  }
+
   async sendPasswordResetEmail(to: string, token: string) {
     this.assertConfigured();
     const frontendUrl = this.getFrontendUrl();

@@ -25,6 +25,7 @@ import { ForgotPasswordDto } from "./dto/forgot-password.dto";
 import { ResetPasswordDto } from "./dto/reset-password.dto";
 import { ChangePasswordDto } from "./dto/change-password.dto";
 import { VerifyEmailDto } from "./dto/verify-email.dto";
+import { VerifyEmailCodeDto } from "./dto/verify-email-code.dto";
 import { ResendVerificationDto } from "./dto/resend-verification.dto";
 import { ReauthPasswordDto } from "./dto/reauth-password.dto";
 import { JwtAuthGuard } from "./guards/jwt-auth.guard";
@@ -43,10 +44,17 @@ import {
   clearAccessTokenCookieOptions,
   clearRefreshTokenCookieOptions,
   clearCsrfTokenCookieOptions,
-  clearOAuthCookieOptions,
+  clearOAuthStateCookieOptions,
+  clearOAuthLinkIntentCookieOptions,
   oauthStateCookieOptions,
+  oauthLinkIntentCookieOptions,
 } from "./utils/cookie.util";
-import { generateOpaqueToken, hashToken, safeEqual } from "./utils/token.util";
+import { generateOpaqueToken } from "./utils/token.util";
+import {
+  deriveOAuthStateKey,
+  consumeOAuthState,
+  OAuthStateValidationReason,
+} from "./utils/oauth-state.util";
 
 @Controller("auth")
 export class AuthController {
@@ -68,10 +76,18 @@ export class AuthController {
     return this.configService.get<string>("NODE_ENV", "development");
   }
 
-  private clearOAuthCookies(response: Response): void {
-    const clearOpts = clearOAuthCookieOptions(this.getNodeEnv());
-    response.clearCookie(OAUTH_STATE_COOKIE, clearOpts);
-    response.clearCookie(OAUTH_LINK_INTENT_COOKIE, clearOpts);
+  private getOAuthStateKey(): Buffer {
+    const secret =
+      this.configService.get<string>("OAUTH_STATE_SECRET") ||
+      this.configService.getOrThrow<string>("JWT_SECRET");
+    return deriveOAuthStateKey(secret);
+  }
+
+  private clearOAuthLinkIntentCookie(response: Response): void {
+    response.clearCookie(
+      OAUTH_LINK_INTENT_COOKIE,
+      clearOAuthLinkIntentCookieOptions(this.getNodeEnv()),
+    );
   }
 
   private issueCsrfToken(response: Response): string {
@@ -112,7 +128,13 @@ export class AuthController {
   @Throttle({ default: { limit: 15, ttl: 60000 } })
   @UseGuards(GoogleAuthGuard)
   async googleAuthCallback(
-    @Req() req: Request & { user?: any; cookies?: Record<string, string> },
+    @Req()
+    req: Request & {
+      user?: any;
+      cookies?: Record<string, string>;
+      oauthStateValidated?: boolean;
+      oauthStateReason?: OAuthStateValidationReason;
+    },
     @Res({ passthrough: true }) response: Response,
   ) {
     const frontendUrl = this.getFrontendUrl();
@@ -120,17 +142,43 @@ export class AuthController {
 
     const queryState =
       typeof req.query?.state === "string" ? req.query.state : "";
-    const storedStateHash = req.cookies?.[OAUTH_STATE_COOKIE] ?? "";
     const linkIntent = req.cookies?.[OAUTH_LINK_INTENT_COOKIE] ?? "";
 
-    // Always clear one-time OAuth cookies immediately
-    this.clearOAuthCookies(response);
+    // Always clear one-time link intent cookie immediately
+    this.clearOAuthLinkIntentCookie(response);
+
+    // If GoogleAuthGuard did not already run (e.g., direct controller call in tests),
+    // validate and single-use consume oauth_state here as defense-in-depth.
+    let stateValid = req.oauthStateValidated;
+    let stateReason: OAuthStateValidationReason = req.oauthStateReason ?? "ok";
+    if (typeof stateValid !== "boolean") {
+      const stateResult = consumeOAuthState(
+        req.cookies?.[OAUTH_STATE_COOKIE],
+        queryState,
+        this.getOAuthStateKey(),
+      );
+      if (stateResult.nextCookieValue) {
+        response.cookie(
+          OAUTH_STATE_COOKIE,
+          stateResult.nextCookieValue,
+          oauthStateCookieOptions(env),
+        );
+      } else if (stateResult.shouldClearCookie) {
+        response.clearCookie(
+          OAUTH_STATE_COOKIE,
+          clearOAuthStateCookieOptions(env),
+        );
+      }
+      stateValid = stateResult.valid;
+      stateReason = stateResult.reason;
+    }
 
     const oauthError =
       typeof req.query?.error === "string" ? req.query.error : "";
     if (oauthError) {
       const allowedQueryErrors = new Set([
         "google_email_unverified",
+        "google_email_mismatch",
         "google_missing_provider_id",
       ]);
       const safeCode =
@@ -147,11 +195,15 @@ export class AuthController {
       return response.redirect(`${frontendUrl}/auth/sign-in?error=${safeCode}`);
     }
 
-    if (
-      !queryState ||
-      !storedStateHash ||
-      !safeEqual(hashToken(queryState), storedStateHash)
-    ) {
+    if (!stateValid) {
+      this.logger.warn(
+        `OAuth callback state invalid: reason=${stateReason} hasLinkIntent=${Boolean(linkIntent)}`,
+      );
+      if (linkIntent) {
+        return response.redirect(
+          `${frontendUrl}/settings?tab=security&error=oauth_state_invalid`,
+        );
+      }
       return response.redirect(
         `${frontendUrl}/auth/sign-in?error=oauth_state_invalid`,
       );
@@ -246,7 +298,7 @@ export class AuthController {
     response.cookie(
       OAUTH_LINK_INTENT_COOKIE,
       intentToken,
-      oauthStateCookieOptions(this.getNodeEnv(), OAUTH_LINK_MAX_AGE_MS),
+      oauthLinkIntentCookieOptions(this.getNodeEnv(), OAUTH_LINK_MAX_AGE_MS),
     );
 
     return {
@@ -461,6 +513,25 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   async verifyEmail(@Body() verifyEmailDto: VerifyEmailDto) {
     return this.authService.verifyEmail(verifyEmailDto.token);
+  }
+
+  @Post("verify-email/send-code")
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async sendEmailVerificationCode(@CurrentUser() user: any) {
+    return this.authService.sendEmailVerificationCode(user.id);
+  }
+
+  @Post("verify-email/code")
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async verifyEmailCode(
+    @CurrentUser() user: any,
+    @Body() dto: VerifyEmailCodeDto,
+  ) {
+    return this.authService.verifyEmailCode(user.id, dto.code);
   }
 
   @Post("resend-verification")

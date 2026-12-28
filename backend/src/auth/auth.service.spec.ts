@@ -16,14 +16,24 @@ import * as bcrypt from "bcrypt";
 import { AuthService } from "./auth.service";
 import { AuthController } from "./auth.controller";
 import { GoogleStrategy } from "./strategies/google.strategy";
+import { GoogleAuthGuard } from "./guards/google-auth.guard";
+import {
+  deriveOAuthStateKey,
+  issueOAuthState,
+  consumeOAuthState,
+  MAX_OAUTH_STATE_ENTRIES,
+} from "./utils/oauth-state.util";
 import { PrismaService } from "../prisma/prisma.service";
 import { EmailService } from "../email/email.service";
 import { VerifiedEmailGuard } from "./guards/verified-email.guard";
 import { hashToken, safeEqual } from "./utils/token.util";
 import {
   OAUTH_STATE_COOKIE,
+  OAUTH_LINK_INTENT_COOKIE,
   accessTokenCookieOptions,
   refreshTokenCookieOptions,
+  oauthStateCookieOptions,
+  oauthLinkIntentCookieOptions,
 } from "./utils/cookie.util";
 import { validatePasswordStrength } from "./validators/password.validator";
 
@@ -75,6 +85,7 @@ describe("AuthService & Auth Security", () => {
   const mockEmailService = {
     isConfigured: jest.fn(() => true),
     sendVerificationEmail: jest.fn(),
+    sendVerificationCodeEmail: jest.fn(),
     sendPasswordResetEmail: jest.fn(),
   };
 
@@ -1152,6 +1163,225 @@ describe("AuthService & Auth Security", () => {
         service.unlinkGoogleAccount("u1", "anything"),
       ).rejects.toThrow(BadRequestException);
     });
+
+    it("should promote already-linked UNVERIFIED account on googleLogin ONLY when verified Google email matches user.email", async () => {
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "u-linked-same",
+        email: "user@gmail.com",
+        passwordHash: "keep-hash",
+        googleId: "google-sub-123",
+        emailVerified: false,
+        accountStatus: AccountStatus.UNVERIFIED,
+      });
+      mockPrismaService.user.update.mockImplementationOnce(({ data }: any) =>
+        Promise.resolve({
+          id: "u-linked-same",
+          email: "user@gmail.com",
+          passwordHash: "keep-hash",
+          googleId: "google-sub-123",
+          ...data,
+        }),
+      );
+
+      const resSame = await service.googleLogin(googleProfile, "Chrome", "1.1.1.1");
+      expect(mockPrismaService.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "u-linked-same" },
+          data: expect.objectContaining({
+            emailVerified: true,
+            accountStatus: AccountStatus.ACTIVE,
+            emailVerificationToken: null,
+            emailVerificationExpiresAt: null,
+          }),
+        }),
+      );
+      expect(resSame.user.emailVerified).toBe(true);
+
+      // Different email stays unverified
+      mockPrismaService.user.update.mockClear();
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "u-linked-diff",
+        email: "other@company.com",
+        passwordHash: "keep-hash",
+        googleId: "google-sub-123",
+        emailVerified: false,
+        accountStatus: AccountStatus.UNVERIFIED,
+      });
+      const resDiff = await service.googleLogin(googleProfile, "Chrome", "1.1.1.1");
+      expect(mockPrismaService.user.update).not.toHaveBeenCalled();
+      expect(resDiff.user.emailVerified).toBe(false);
+    });
+  });
+
+  // ─────────────────────────────────────────────
+  // 6-digit Email Verification Code (OTP)
+  // ─────────────────────────────────────────────
+  describe("6-digit email verification code (OTP)", () => {
+    it("should send a random 6-digit code, store only hashed otp:0:<hash>, and never return the code", async () => {
+      mockEmailService.isConfigured.mockReturnValue(true);
+      mockEmailService.sendVerificationCodeEmail.mockResolvedValueOnce(undefined);
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "u-otp-1",
+        email: "otp@example.com",
+        emailVerified: false,
+        accountStatus: AccountStatus.UNVERIFIED,
+      });
+      mockPrismaService.user.update.mockResolvedValueOnce({});
+
+      const result = await service.sendEmailVerificationCode("u-otp-1");
+
+      expect(result).toEqual({
+        message: "Verification code sent to your email.",
+        expiresInMinutes: 10,
+        alreadyVerified: false,
+      });
+      expect(mockEmailService.sendVerificationCodeEmail).toHaveBeenCalledTimes(1);
+      const [sentTo, sentCode] =
+        mockEmailService.sendVerificationCodeEmail.mock.calls[0];
+      expect(sentTo).toBe("otp@example.com");
+      expect(sentCode).toMatch(/^\d{6}$/);
+      expect(JSON.stringify(result)).not.toContain(sentCode);
+
+      const savedData = mockPrismaService.user.update.mock.calls[0][0].data;
+      expect(savedData.emailVerificationToken).toMatch(/^otp:0:[a-f0-9]{64}$/);
+      expect(savedData.emailVerificationToken).not.toContain(sentCode);
+    });
+
+    it("should reject sendEmailVerificationCode honestly when email delivery is disabled", async () => {
+      mockEmailService.isConfigured.mockReturnValue(false);
+      await expect(service.sendEmailVerificationCode("u-otp-1")).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+      expect(mockEmailService.sendVerificationCodeEmail).not.toHaveBeenCalled();
+      mockEmailService.isConfigured.mockReturnValue(true);
+    });
+
+    it("should clear stored OTP and throw 503 if SMTP delivery fails", async () => {
+      mockEmailService.isConfigured.mockReturnValue(true);
+      mockEmailService.sendVerificationCodeEmail.mockRejectedValueOnce(
+        new Error("SMTP connection refused"),
+      );
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "u-otp-fail",
+        email: "otp@example.com",
+        emailVerified: false,
+        accountStatus: AccountStatus.UNVERIFIED,
+      });
+      mockPrismaService.user.update.mockResolvedValue({});
+
+      await expect(service.sendEmailVerificationCode("u-otp-fail")).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+      expect(mockPrismaService.user.update).toHaveBeenLastCalledWith({
+        where: { id: "u-otp-fail" },
+        data: {
+          emailVerificationToken: null,
+          emailVerificationExpiresAt: null,
+        },
+      });
+    });
+
+    it("should verify valid code, enforce user binding, expire old codes, increment attempts, and lock after 5 wrong tries", async () => {
+      const future = new Date(Date.now() + 5 * 60_000);
+      const past = new Date(Date.now() - 1_000);
+      const storedHash = hashToken("meetora:email-otp:v1:u-otp-1:123456");
+
+      // Valid code promotes UNVERIFIED -> ACTIVE
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "u-otp-1",
+        email: "otp@example.com",
+        emailVerified: false,
+        accountStatus: AccountStatus.UNVERIFIED,
+        emailVerificationToken: `otp:0:${storedHash}`,
+        emailVerificationExpiresAt: future,
+      });
+      mockPrismaService.user.update.mockImplementationOnce(({ data }: any) =>
+        Promise.resolve({
+          id: "u-otp-1",
+          email: "otp@example.com",
+          ...data,
+        }),
+      );
+      const ok = await service.verifyEmailCode("u-otp-1", "123456");
+      expect(ok.user.emailVerified).toBe(true);
+      expect(ok.user.accountStatus).toBe(AccountStatus.ACTIVE);
+      expect(mockPrismaService.user.update).toHaveBeenLastCalledWith({
+        where: { id: "u-otp-1" },
+        data: {
+          emailVerified: true,
+          accountStatus: AccountStatus.ACTIVE,
+          emailVerificationToken: null,
+          emailVerificationExpiresAt: null,
+        },
+      });
+
+      // Cross-user binding: same code hash for user 1 must NOT verify user 2
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "u-otp-2",
+        email: "other@example.com",
+        emailVerified: false,
+        accountStatus: AccountStatus.UNVERIFIED,
+        emailVerificationToken: `otp:0:${storedHash}`,
+        emailVerificationExpiresAt: future,
+      });
+      mockPrismaService.user.update.mockResolvedValueOnce({});
+      await expect(service.verifyEmailCode("u-otp-2", "123456")).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(mockPrismaService.user.update).toHaveBeenLastCalledWith({
+        where: { id: "u-otp-2" },
+        data: {
+          emailVerificationToken: `otp:1:${storedHash}`,
+        },
+      });
+
+      // 5th wrong attempt wipes the code completely
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "u-otp-1",
+        email: "otp@example.com",
+        emailVerified: false,
+        accountStatus: AccountStatus.UNVERIFIED,
+        emailVerificationToken: `otp:4:${storedHash}`,
+        emailVerificationExpiresAt: future,
+      });
+      mockPrismaService.user.update.mockResolvedValueOnce({});
+      await expect(service.verifyEmailCode("u-otp-1", "999999")).rejects.toThrow(
+        "Too many incorrect attempts",
+      );
+      expect(mockPrismaService.user.update).toHaveBeenLastCalledWith({
+        where: { id: "u-otp-1" },
+        data: {
+          emailVerificationToken: null,
+          emailVerificationExpiresAt: null,
+        },
+      });
+
+      // Expired code rejected
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "u-otp-1",
+        email: "otp@example.com",
+        emailVerified: false,
+        accountStatus: AccountStatus.UNVERIFIED,
+        emailVerificationToken: `otp:0:${storedHash}`,
+        emailVerificationExpiresAt: past,
+      });
+      await expect(service.verifyEmailCode("u-otp-1", "123456")).rejects.toThrow(
+        BadRequestException,
+      );
+
+      // Link token hash rejected by OTP endpoint
+      mockPrismaService.user.findUnique.mockResolvedValueOnce({
+        id: "u-otp-1",
+        email: "otp@example.com",
+        emailVerified: false,
+        accountStatus: AccountStatus.UNVERIFIED,
+        emailVerificationToken: hashToken("long-link-token"),
+        emailVerificationExpiresAt: future,
+      });
+      await expect(service.verifyEmailCode("u-otp-1", "123456")).rejects.toThrow(
+        BadRequestException,
+      );
+    });
   });
 
   // ─────────────────────────────────────────────
@@ -1303,11 +1533,18 @@ describe("AuthService & Auth Security", () => {
     });
 
     it("redirects cleanly on cancelled Google consent, missing user, and successful login without double slashes", async () => {
+      const testSecret = "a-very-strong-test-secret-with-at-least-32-chars";
+      const stateKey = deriveOAuthStateKey(testSecret);
       const cfg: any = {
         get: jest.fn((key: string, def?: any) => {
           if (key === "FRONTEND_URL") return "https://app.meetora.example///";
           if (key === "NODE_ENV") return "production";
+          if (key === "OAUTH_STATE_SECRET") return undefined;
           return def;
+        }),
+        getOrThrow: jest.fn((key: string) => {
+          if (key === "JWT_SECRET") return testSecret;
+          throw new Error(`Missing ${key}`);
         }),
       };
       const controller = new AuthController(service, cfg);
@@ -1316,6 +1553,7 @@ describe("AuthService & Auth Security", () => {
         clearCookie: jest.fn(),
         redirect: jest.fn(),
       });
+      const makeState = () => issueOAuthState(undefined, stateKey);
 
       // Cancelled consent
       const cancelRes = makeRes();
@@ -1327,18 +1565,49 @@ describe("AuthService & Auth Security", () => {
         } as any,
         cancelRes as any,
       );
-      expect(cancelRes.clearCookie).toHaveBeenCalledTimes(2);
+      expect(cancelRes.clearCookie).toHaveBeenCalledWith(
+        OAUTH_LINK_INTENT_COOKIE,
+        expect.any(Object),
+      );
       expect(cancelRes.redirect).toHaveBeenCalledWith(
         "https://app.meetora.example/auth/sign-in?error=oauth_cancelled",
       );
 
-      // Missing user after state check
-      const missingUserRes = makeRes();
-      const rawState = "state-value-123";
+      // Missing state cookie redirects with oauth_state_invalid
+      const missingCookieRes = makeRes();
       await controller.googleAuthCallback(
         {
-          query: { state: rawState },
-          cookies: { [OAUTH_STATE_COOKIE]: hashToken(rawState) },
+          query: { state: "some-state" },
+          cookies: {},
+          headers: {},
+        } as any,
+        missingCookieRes as any,
+      );
+      expect(missingCookieRes.redirect).toHaveBeenCalledWith(
+        "https://app.meetora.example/auth/sign-in?error=oauth_state_invalid",
+      );
+
+      // Invalid state during link flow redirects back to security settings
+      const linkInvalidRes = makeRes();
+      await controller.googleAuthCallback(
+        {
+          query: { state: "bad-state" },
+          cookies: { [OAUTH_LINK_INTENT_COOKIE]: "intent-token" },
+          headers: {},
+        } as any,
+        linkInvalidRes as any,
+      );
+      expect(linkInvalidRes.redirect).toHaveBeenCalledWith(
+        "https://app.meetora.example/settings?tab=security&error=oauth_state_invalid",
+      );
+
+      // Missing user after state check
+      const missingUserRes = makeRes();
+      const s1 = makeState();
+      await controller.googleAuthCallback(
+        {
+          query: { state: s1.state },
+          cookies: { [OAUTH_STATE_COOKIE]: s1.cookieValue },
           headers: {},
           user: undefined,
         } as any,
@@ -1355,10 +1624,11 @@ describe("AuthService & Auth Security", () => {
           new ConflictException("account_exists_link_required"),
         );
       const conflictRes = makeRes();
+      const s2 = makeState();
       await controller.googleAuthCallback(
         {
-          query: { state: rawState },
-          cookies: { [OAUTH_STATE_COOKIE]: hashToken(rawState) },
+          query: { state: s2.state },
+          cookies: { [OAUTH_STATE_COOKIE]: s2.cookieValue },
           headers: {},
           user: { providerId: "g-1", email: "a@example.com", emailVerified: true },
         } as any,
@@ -1376,10 +1646,11 @@ describe("AuthService & Auth Security", () => {
         user: { id: "u-1" } as any,
       });
       const okRes = makeRes();
+      const s3 = makeState();
       await controller.googleAuthCallback(
         {
-          query: { state: rawState },
-          cookies: { [OAUTH_STATE_COOKIE]: hashToken(rawState) },
+          query: { state: s3.state },
+          cookies: { [OAUTH_STATE_COOKIE]: s3.cookieValue },
           headers: { "user-agent": "jest" },
           user: { providerId: "g-2", email: "new@example.com", emailVerified: true },
         } as any,
@@ -1399,6 +1670,211 @@ describe("AuthService & Auth Security", () => {
       expect(controller.getCapabilities()).toEqual({
         emailDeliveryConfigured: true,
       });
+    });
+
+    it("validates signed OAuth state for success, missing, invalid, tampered, expired, replayed, and concurrent flows", () => {
+      const key = deriveOAuthStateKey("super-secret-oauth-test-key-32-chars!!");
+      const t0 = 1_700_000_000_000;
+
+      // Successful single-use issue & consume
+      const first = issueOAuthState(undefined, key, t0, 600_000);
+      const ok = consumeOAuthState(first.cookieValue, first.state, key, t0 + 1_000);
+      expect(ok).toMatchObject({
+        valid: true,
+        reason: "ok",
+        nextCookieValue: null,
+        shouldClearCookie: true,
+        remainingCount: 0,
+      });
+
+      // Missing state query param
+      expect(consumeOAuthState(first.cookieValue, "", key, t0 + 1_000)).toMatchObject({
+        valid: false,
+        reason: "missing_query_state",
+      });
+
+      // Missing state cookie
+      expect(consumeOAuthState(undefined, first.state, key, t0 + 1_000)).toMatchObject({
+        valid: false,
+        reason: "missing_state_cookie",
+      });
+
+      // Tampered cookie signature
+      const tampered = `${first.cookieValue}x`;
+      expect(consumeOAuthState(tampered, first.state, key, t0 + 1_000)).toMatchObject({
+        valid: false,
+        reason: "invalid_cookie_signature",
+        shouldClearCookie: true,
+      });
+
+      // Malformed cookie value
+      expect(consumeOAuthState("not-a-signed-cookie", first.state, key, t0 + 1_000)).toMatchObject({
+        valid: false,
+        reason: "malformed_state_cookie",
+        shouldClearCookie: true,
+      });
+
+      // Invalid / mismatched state does NOT wipe other active state
+      const mismatch = consumeOAuthState(first.cookieValue, "wrong-state", key, t0 + 1_000);
+      expect(mismatch).toMatchObject({
+        valid: false,
+        reason: "state_not_found_or_replayed",
+        shouldClearCookie: false,
+        remainingCount: 1,
+      });
+
+      // Expired state rejected and pruned
+      expect(consumeOAuthState(first.cookieValue, first.state, key, t0 + 600_001)).toMatchObject({
+        valid: false,
+        reason: "state_expired",
+        shouldClearCookie: true,
+        remainingCount: 0,
+      });
+
+      // Multiple concurrent tabs: completing tab 1 preserves tabs 2 and 3; replay of tab 1 fails
+      const tab1 = issueOAuthState(undefined, key, t0, 600_000);
+      const tab2 = issueOAuthState(tab1.cookieValue, key, t0 + 100, 600_000);
+      const tab3 = issueOAuthState(tab2.cookieValue, key, t0 + 200, 600_000);
+      expect(tab3.activeCount).toBe(3);
+
+      const afterTab1 = consumeOAuthState(tab3.cookieValue, tab1.state, key, t0 + 500);
+      expect(afterTab1.valid).toBe(true);
+      expect(afterTab1.remainingCount).toBe(2);
+      expect(afterTab1.shouldClearCookie).toBe(false);
+      expect(afterTab1.nextCookieValue).toBeTruthy();
+
+      // Replaying tab 1 against updated cookie fails while leaving tabs 2 & 3 intact
+      const replayTab1 = consumeOAuthState(afterTab1.nextCookieValue!, tab1.state, key, t0 + 600);
+      expect(replayTab1.valid).toBe(false);
+      expect(replayTab1.reason).toBe("state_not_found_or_replayed");
+      expect(replayTab1.remainingCount).toBe(2);
+
+      // Tab 3 still succeeds
+      const afterTab3 = consumeOAuthState(afterTab1.nextCookieValue!, tab3.state, key, t0 + 700);
+      expect(afterTab3.valid).toBe(true);
+      expect(afterTab3.remainingCount).toBe(1);
+
+      // Overflow cap keeps only MAX_OAUTH_STATE_ENTRIES most recent states
+      let rollingCookie: string | undefined;
+      const issuedStates: string[] = [];
+      for (let i = 0; i < MAX_OAUTH_STATE_ENTRIES + 2; i += 1) {
+        const issued = issueOAuthState(rollingCookie, key, t0 + i, 600_000);
+        rollingCookie = issued.cookieValue;
+        issuedStates.push(issued.state);
+        expect(issued.activeCount).toBeLessThanOrEqual(MAX_OAUTH_STATE_ENTRIES);
+      }
+      // Oldest evicted state is rejected, newest still succeeds
+      expect(consumeOAuthState(rollingCookie, issuedStates[0], key, t0 + 100)).toMatchObject({
+        valid: false,
+        reason: "state_not_found_or_replayed",
+      });
+      expect(
+        consumeOAuthState(rollingCookie, issuedStates[issuedStates.length - 1], key, t0 + 100).valid,
+      ).toBe(true);
+    });
+
+    it("GoogleAuthGuard sets SameSite=Lax cookie on initiate and rejects invalid state before calling Passport token exchange", async () => {
+      const prevSameSite = process.env.COOKIE_SAME_SITE;
+      process.env.COOKIE_SAME_SITE = "none";
+      try {
+        const cfg: any = {
+          get: jest.fn((key: string, def?: any) => {
+            if (key === "NODE_ENV") return "production";
+            if (key === "OAUTH_STATE_SECRET") return undefined;
+            return def;
+          }),
+          getOrThrow: jest.fn((key: string) => {
+            if (key === "JWT_SECRET") return "guard-test-secret-with-at-least-32-chars";
+            throw new Error(`Missing ${key}`);
+          }),
+        };
+        const guard = new GoogleAuthGuard(cfg);
+
+        // Initiation always uses SameSite=Lax even when COOKIE_SAME_SITE=none
+        const initRes = { cookie: jest.fn(), clearCookie: jest.fn() };
+        const initCtx: any = {
+          switchToHttp: () => ({
+            getRequest: () => ({
+              path: "/api/auth/google",
+              cookies: {},
+              headers: { "x-forwarded-proto": "https" },
+              secure: true,
+            }),
+            getResponse: () => initRes,
+          }),
+        };
+        const opts = guard.getAuthenticateOptions(initCtx);
+        expect(typeof opts.state).toBe("string");
+        expect(opts.state!.length).toBeGreaterThanOrEqual(32);
+        expect(initRes.cookie).toHaveBeenCalledWith(
+          OAUTH_STATE_COOKIE,
+          expect.any(String),
+          expect.objectContaining({
+            httpOnly: true,
+            secure: true,
+            sameSite: "lax",
+            path: "/api/auth/google",
+          }),
+        );
+        expect(oauthStateCookieOptions("production").sameSite).toBe("lax");
+        expect(oauthLinkIntentCookieOptions("production").sameSite).toBe("none");
+
+        // Callback with missing cookie must NOT call super.canActivate (Google token exchange)
+        const superProto = Object.getPrototypeOf(GoogleAuthGuard.prototype);
+        const superSpy = jest
+          .spyOn(superProto, "canActivate")
+          .mockResolvedValue(true);
+
+        const badReq: any = {
+          path: "/api/auth/google/callback",
+          query: { state: opts.state, code: "auth-code" },
+          cookies: {},
+          headers: { "x-forwarded-proto": "https" },
+          secure: true,
+        };
+        const badRes = { cookie: jest.fn(), clearCookie: jest.fn() };
+        const badCtx: any = {
+          switchToHttp: () => ({
+            getRequest: () => badReq,
+            getResponse: () => badRes,
+          }),
+        };
+        const allowed = await guard.canActivate(badCtx);
+        expect(allowed).toBe(true);
+        expect(badReq.oauthStateValidated).toBe(false);
+        expect(badReq.oauthStateReason).toBe("missing_state_cookie");
+        expect(superSpy).not.toHaveBeenCalled();
+
+        // Callback with valid state consumes it and proceeds to super.canActivate
+        const setCookieVal = initRes.cookie.mock.calls[0][1];
+        const goodReq: any = {
+          path: "/api/auth/google/callback",
+          query: { state: opts.state, code: "auth-code" },
+          cookies: { [OAUTH_STATE_COOKIE]: setCookieVal },
+          headers: { "x-forwarded-proto": "https" },
+          secure: true,
+        };
+        const goodRes = { cookie: jest.fn(), clearCookie: jest.fn() };
+        const goodCtx: any = {
+          switchToHttp: () => ({
+            getRequest: () => goodReq,
+            getResponse: () => goodRes,
+          }),
+        };
+        await guard.canActivate(goodCtx);
+        expect(goodReq.oauthStateValidated).toBe(true);
+        expect(goodReq.oauthStateReason).toBe("ok");
+        expect(goodRes.clearCookie).toHaveBeenCalledWith(
+          OAUTH_STATE_COOKIE,
+          expect.objectContaining({ sameSite: "lax", secure: true }),
+        );
+        expect(superSpy).toHaveBeenCalledTimes(1);
+
+        superSpy.mockRestore();
+      } finally {
+        if (prevSameSite === undefined) delete process.env.COOKIE_SAME_SITE;
+        else process.env.COOKIE_SAME_SITE = prevSameSite;
+      }
     });
   });
 });
